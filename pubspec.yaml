@@ -20,6 +20,9 @@ dependencies:
   path: ^1.9.0
   geolocator: ^13.0.0
   csv: ^6.0.0
+  http: ^1.2.2
+  protobuf: ^6.0.0
+  gtfs_realtime_bindings: ^1.2.0
 
 dev_dependencies:
   flutter_test:

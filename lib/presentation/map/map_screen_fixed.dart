@@ -1,9 +1,13 @@
+import 'dart:async';
+import 'dart:math' as math;
+
 import 'package:flutter/material.dart';
 import 'package:flutter_map/flutter_map.dart';
 import 'package:latlong2/latlong.dart';
 import 'package:torino_transit/data/local/database.dart';
 import 'package:torino_transit/data/gtfs/gtfs_importer.dart';
 import 'package:torino_transit/data/gtfs/gtfs_service_calendar.dart';
+import 'package:torino_transit/data/realtime/gtfs_realtime.dart';
 import 'package:drift/drift.dart' as drift;
 
 // Simple model for a route variant (route + service + shape)
@@ -62,6 +66,8 @@ class _MapScreenFixedState extends State<MapScreenFixed> {
 
   // Map variantKey -> polyline points
   final Map<String, List<LatLng>> _variantPointsMap = {};
+  // Cache shapeId -> polyline points, used for realtime ETA estimation
+  final Map<String, List<LatLng>> _shapePointsCache = {};
   // Map variantKey -> display color
   final Map<String, Color> _variantColors = {};
 
@@ -73,6 +79,13 @@ class _MapScreenFixedState extends State<MapScreenFixed> {
   GtfsServiceCalendar? _serviceCalendar;
   bool _showAllVariants = false;
 
+  final GtfsRealtimeService _realtimeService = GtfsRealtimeService();
+  Timer? _realtimeTimer;
+  Timer? _viewportDebounceTimer;
+  bool _realtimePolling = false;
+  GtfsRealtimeSnapshot _realtimeSnapshot = GtfsRealtimeSnapshot.empty;
+  DateTime? _lastRealtimeFetch;
+
   // Simple model for a route variant (route + service + shape)
   // key must be unique per variant e.g. '$routeId|$serviceId|$shapeId'
 
@@ -80,6 +93,16 @@ class _MapScreenFixedState extends State<MapScreenFixed> {
   void initState() {
     super.initState();
     _loadRouteData();
+    _startRealtimePolling();
+  }
+
+  @override
+  void dispose() {
+    _realtimeTimer?.cancel();
+    _viewportDebounceTimer?.cancel();
+    _realtimeService.close();
+    _db.close();
+    super.dispose();
   }
 
   @override
@@ -108,6 +131,13 @@ class _MapScreenFixedState extends State<MapScreenFixed> {
                 // If we've just zoomed in beyond the threshold, (re)load stop markers
                 if (wasBelow && nowAbove) {
                   _loadStopsForSelectedVariants();
+                  } else if (newZoom >= _stopsZoomThreshold) {
+                    _viewportDebounceTimer?.cancel();
+                    _viewportDebounceTimer = Timer(const Duration(milliseconds: 250), () {
+                      if (mounted) {
+                        _loadStopsForSelectedVariants();
+                      }
+                    });
                 }
               },
             ),
@@ -130,6 +160,14 @@ class _MapScreenFixedState extends State<MapScreenFixed> {
                      return Polyline(points: e.value, strokeWidth: 4.0, color: color);
                    }).toList(),
                  ),
+
+                Builder(
+                  builder: (_) {
+                    final vehicleMarkers = _buildVehicleMarkers();
+                    if (vehicleMarkers.isEmpty) return const SizedBox.shrink();
+                    return MarkerLayer(markers: vehicleMarkers);
+                  },
+                ),
 
                // Show stop markers for selected variants only when zoomed in enough
                if (_selectedStopMarkers.isNotEmpty && _currentZoom >= _stopsZoomThreshold)
@@ -222,6 +260,7 @@ class _MapScreenFixedState extends State<MapScreenFixed> {
     // Clear existing polylines/colors and reload only for selected variants
     _variantPointsMap.clear();
     _variantColors.clear();
+    _shapePointsCache.clear();
 
     // Load shapes for selected variants (if any)
     for (final key in _selectedVariantKeys) {
@@ -236,6 +275,7 @@ class _MapScreenFixedState extends State<MapScreenFixed> {
 
     if (!mounted) return;
     setState(() {});
+    _refreshRealtimeSnapshot();
   }
 
   Future<void> _buildRouteVariants() async {
@@ -344,6 +384,7 @@ class _MapScreenFixedState extends State<MapScreenFixed> {
         ..orderBy([(s) => drift.OrderingTerm(expression: s.sequence)])).get();
       final points = shapeRows.map((s) => LatLng(s.lat, s.lon)).toList();
       _variantPointsMap[v.key] = points;
+      _shapePointsCache[v.shapeId!] = points;
       // color per variant: try route color first
       dynamic route;
       for (final r in _routes) {
@@ -373,6 +414,88 @@ class _MapScreenFixedState extends State<MapScreenFixed> {
     } catch (e) {
       debugPrint('fitBounds failed: $e');
     }
+  }
+
+  void _startRealtimePolling() {
+    _realtimeTimer?.cancel();
+    _realtimeTimer = Timer.periodic(const Duration(seconds: 15), (_) {
+      _refreshRealtimeSnapshot();
+    });
+    _refreshRealtimeSnapshot();
+  }
+
+  Future<void> _refreshRealtimeSnapshot() async {
+    if (_realtimePolling) return;
+    _realtimePolling = true;
+    try {
+      final snapshot = await _realtimeService.fetchSnapshot();
+      if (!mounted) return;
+      setState(() {
+        _realtimeSnapshot = snapshot;
+        _lastRealtimeFetch = DateTime.now();
+      });
+    } catch (e) {
+      debugPrint('Realtime fetch failed: $e');
+    } finally {
+      _realtimePolling = false;
+    }
+  }
+
+  dynamic _routeById(String? routeId) {
+    if (routeId == null) return null;
+    for (final r in _routes) {
+      if (r.id == routeId) return r;
+    }
+    return null;
+  }
+
+  Set<String> _selectedRouteIds() {
+    final ids = <String>{};
+    for (final key in _selectedVariantKeys) {
+      final v = _variantsByKey[key];
+      if (v != null) ids.add(v.routeId);
+    }
+    return ids;
+  }
+
+  List<Marker> _buildVehicleMarkers() {
+    final selectedRouteIds = _selectedRouteIds();
+    if (selectedRouteIds.isEmpty || _realtimeSnapshot.vehicles.isEmpty) return [];
+
+    final markers = <Marker>[];
+    for (final vehicle in _realtimeSnapshot.vehicles) {
+      final routeId = vehicle.routeId;
+      if (routeId == null || !selectedRouteIds.contains(routeId)) continue;
+      final lat = vehicle.latitude;
+      final lon = vehicle.longitude;
+      if (lat == null || lon == null) continue;
+
+      final route = _routeById(routeId);
+      final color = _parseColor(route?.color as String?, markers.length);
+      final label = (route?.shortName ?? vehicle.vehicleLabel ?? vehicle.vehicleId ?? routeId).toString();
+      final angle = ((vehicle.bearing ?? 0.0) * math.pi) / 180.0;
+
+      markers.add(
+        Marker(
+          width: 46,
+          height: 46,
+          point: LatLng(lat, lon),
+          builder: (ctx) => Tooltip(
+            message: 'Mezzo $label',
+            child: GestureDetector(
+              onTap: () {
+                // TODO: optional vehicle detail sheet.
+              },
+              child: Transform.rotate(
+                angle: angle,
+                child: Icon(Icons.navigation, color: color, size: 34),
+              ),
+            ),
+          ),
+        ),
+      );
+    }
+    return markers;
   }
 
   Future<void> _loadStopsForSelectedVariants() async {
@@ -511,6 +634,7 @@ class _MapScreenFixedState extends State<MapScreenFixed> {
                             if (v != null) await _loadVariantShape(v);
                           }
                           await _loadStopsForSelectedVariants();
+                          _refreshRealtimeSnapshot();
                           setModalState(() {});
                         },
                         child: const Text('Tutte'),
@@ -521,6 +645,7 @@ class _MapScreenFixedState extends State<MapScreenFixed> {
                           _variantPointsMap.clear();
                           _variantColors.clear();
                           _selectedStopMarkers.clear();
+                          _realtimeSnapshot = GtfsRealtimeSnapshot.empty;
                           setModalState(() {});
                           setState(() {});
                         },
@@ -562,6 +687,7 @@ class _MapScreenFixedState extends State<MapScreenFixed> {
                                 setState(() {});
                               }
                               await _loadStopsForSelectedVariants();
+                              _refreshRealtimeSnapshot();
                               setModalState(() {});
                             },
                             title: Text(v.label),
@@ -643,72 +769,102 @@ class _MapScreenFixedState extends State<MapScreenFixed> {
 
   Future<void> _showNextDepartures(String stopId, {Set<String>? variantKeys, Set<String>? routeIds}) async {
     final now = DateTime.now();
-    final secondsNow = now.hour * 3600 + now.minute * 60 + now.second;
 
-    // Collect trip ids for the provided variants or routes (or all trips if none provided)
-    final tripIds = <String>{};
+    final selectedTripIds = <String>{};
     if (variantKeys != null && variantKeys.isNotEmpty) {
       for (final key in variantKeys) {
         final v = _variantsByKey[key];
         if (v == null) continue;
-        final tripsQuery = _db.select(_db.trips);
-        final trips = await (tripsQuery
-          ..where((t) {
-            drift.Expression<bool> expr = t.routeId.equals(v.routeId);
-            if (v.serviceId != null && v.serviceId!.isNotEmpty) expr = expr & t.serviceId.equals(v.serviceId!);
-            if (v.shapeId != null && v.shapeId!.isNotEmpty) expr = expr & t.shapeId.equals(v.shapeId!);
-            return expr;
-          })).get();
-        for (final t in trips) {
-          tripIds.add(t.id);
-        }
+        final trips = await (_db.select(_db.trips)
+              ..where((t) {
+                drift.Expression<bool> expr = t.routeId.equals(v.routeId);
+                if (v.serviceId != null && v.serviceId!.isNotEmpty) expr = expr & t.serviceId.equals(v.serviceId!);
+                if (v.shapeId != null && v.shapeId!.isNotEmpty) expr = expr & t.shapeId.equals(v.shapeId!);
+                return expr;
+              }))
+            .get();
+        selectedTripIds.addAll(trips.map((t) => t.id));
       }
     } else if (routeIds != null && routeIds.isNotEmpty) {
       final tripsForRoutes = await (_db.select(_db.trips)..where((t) => t.routeId.isIn(routeIds.toList()))).get();
-      tripIds.addAll(tripsForRoutes.map((t) => t.id));
+      selectedTripIds.addAll(tripsForRoutes.map((t) => t.id));
     } else {
       final allTrips = await _db.select(_db.trips).get();
-      tripIds.addAll(allTrips.map((t) => t.id));
+      selectedTripIds.addAll(allTrips.map((t) => t.id));
     }
+
+    final stop = await (_db.select(_db.stops)..where((s) => s.id.equals(stopId))).getSingleOrNull();
+    final tripRows = await _db.select(_db.trips).get();
+    final tripsById = {for (final t in tripRows) t.id: t};
+    final routeRows = await _db.select(_db.routes).get();
+    final routesById = {for (final r in routeRows) r.id: r};
 
     final allStopTimes = await (_db.select(_db.stopTimes)..where((st) => st.stopId.equals(stopId))).get();
-    final filtered = allStopTimes.where((st) => tripIds.contains(st.tripId)).toList();
+    final candidateStopTimes = allStopTimes.where((st) => selectedTripIds.contains(st.tripId)).toList();
 
-    final parsed = <Map<String, dynamic>>[];
-    for (final st in filtered) {
-      final secs = _parseGtfsTime(st.departureTime);
-      parsed.add({'st': st, 'secs': secs});
+    candidateStopTimes.sort((a, b) => _parseGtfsTime(a.departureTime).compareTo(_parseGtfsTime(b.departureTime)));
+
+    final vehicleByTripId = <String, GtfsRealtimeVehiclePosition>{
+      for (final v in _realtimeSnapshot.vehicles)
+        if (v.tripId != null) v.tripId!: v,
+    };
+    final tripUpdateByTripId = <String, GtfsRealtimeTripUpdate>{
+      for (final u in _realtimeSnapshot.tripUpdates)
+        if (u.tripId != null) u.tripId!: u,
+    };
+
+    final rows = <_DepartureRow>[];
+    for (final st in candidateStopTimes) {
+      final trip = tripsById[st.tripId];
+      final route = trip == null ? null : routesById[trip.routeId];
+      final scheduledSecs = _parseGtfsTime(st.departureTime);
+      final scheduledTime = _dateTimeFromGtfsSeconds(now, scheduledSecs);
+      final estimated = await _estimateRealtimeArrival(
+        stop: stop,
+        stopTime: st,
+        trip: trip,
+        vehicle: trip == null ? null : vehicleByTripId[trip.id],
+        tripUpdate: trip == null ? null : tripUpdateByTripId[trip.id],
+      );
+      rows.add(_DepartureRow(
+        stopTime: st,
+        trip: trip,
+        route: route,
+        scheduledTime: scheduledTime,
+        estimatedTime: estimated,
+      ));
     }
 
-    parsed.sort((a, b) => (a['secs'] as int).compareTo(b['secs'] as int));
-
-    final results = <Map<String, dynamic>>[];
-    for (final p in parsed) {
-      if ((p['secs'] as int) >= secondsNow) {
-        results.add(p);
-        if (results.length >= 3) break;
-      }
-    }
-    if (results.length < 3) {
-      for (final p in parsed) {
-        if (!results.contains(p)) {
-          results.add(p);
-          if (results.length >= 3) break;
-        }
+    rows.sort((a, b) => _sortDepartureTime(a).compareTo(_sortDepartureTime(b)));
+    final selectedRows = <_DepartureRow>[];
+    final futureRows = rows.where((row) => !_sortDepartureTime(row).isBefore(now)).toList();
+    selectedRows.addAll(futureRows.take(3));
+    if (selectedRows.length < 3) {
+      for (final row in rows) {
+        if (selectedRows.contains(row)) continue;
+        selectedRows.add(row);
+        if (selectedRows.length >= 3) break;
       }
     }
 
     final lines = <String>[];
-    for (final r in results) {
-      final st = r['st'] as StopTime;
-      final secs = r['secs'] as int;
-      final timeLabel = _formatGtfsTime(secs);
-      final trip = await (_db.select(_db.trips)..where((t) => t.id.equals(st.tripId))).getSingleOrNull();
-      final headsign = trip?.serviceId ?? '';
-      lines.add('$timeLabel ${headsign.isNotEmpty ? '- $headsign' : ''}');
+    for (final row in selectedRows) {
+      final routeLabel = row.route?.shortName ?? row.trip?.routeId ?? 'linea';
+      final scheduledLabel = _formatClock(row.scheduledTime);
+      final estimatedLabel = row.estimatedTime != null ? _formatClock(row.estimatedTime!) : null;
+      if (estimatedLabel != null && estimatedLabel != scheduledLabel) {
+        lines.add('$routeLabel • $scheduledLabel → $estimatedLabel${_delaySuffix(row)}');
+      } else if (estimatedLabel != null) {
+        lines.add('$routeLabel • $estimatedLabel${_delaySuffix(row)}');
+      } else {
+        lines.add('$routeLabel • $scheduledLabel (programmato)');
+      }
     }
 
     if (lines.isEmpty) lines.add('Nessuna corsa trovata');
+    if (_realtimeSnapshot.tripUpdates.isEmpty) {
+      lines.insert(0, 'Feed realtime attivo: veicoli visibili, ETA non disponibili su questo endpoint');
+    }
 
     if (!mounted) return;
     showModalBottomSheet(
@@ -720,12 +876,99 @@ class _MapScreenFixedState extends State<MapScreenFixed> {
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             Text('Prossime corse', style: Theme.of(context).textTheme.titleLarge),
+            if (_lastRealtimeFetch != null)
+              Padding(
+                padding: const EdgeInsets.only(top: 4.0, bottom: 8.0),
+                child: Text('Realtime aggiornato alle ${_formatClock(_lastRealtimeFetch!)}', style: Theme.of(context).textTheme.bodySmall),
+              ),
             const SizedBox(height: 8),
             for (final l in lines) Padding(padding: const EdgeInsets.symmetric(vertical: 4), child: Text(l)),
           ],
         ),
       ),
     );
+  }
+
+  Future<DateTime?> _estimateRealtimeArrival({
+    required dynamic stop,
+    required StopTime stopTime,
+    required dynamic trip,
+    required GtfsRealtimeVehiclePosition? vehicle,
+    required GtfsRealtimeTripUpdate? tripUpdate,
+  }) async {
+    if (trip == null) return null;
+
+    if (tripUpdate != null) {
+      GtfsRealtimeStopTimeUpdate? matching;
+      for (final update in tripUpdate.stopTimeUpdates) {
+        if (update.stopSequence != null && update.stopSequence == stopTime.stopSequence) {
+          matching = update;
+          break;
+        }
+        if (update.stopId != null && update.stopId == stopTime.stopId) {
+          matching = update;
+          break;
+        }
+      }
+      if (matching != null) {
+        if (matching.arrivalTime != null) return matching.arrivalTime;
+        if (matching.departureTime != null) return matching.departureTime;
+        final delay = matching.arrivalDelaySeconds ?? matching.departureDelaySeconds;
+        if (delay != null) {
+          return _dateTimeFromGtfsSeconds(DateTime.now(), _parseGtfsTime(stopTime.departureTime)).add(Duration(seconds: delay));
+        }
+      }
+    }
+
+    if (vehicle == null || vehicle.latitude == null || vehicle.longitude == null) return null;
+    final shapeId = trip.shapeId as String?;
+    if (shapeId == null || shapeId.isEmpty) return null;
+    final shapePoints = await _shapePointsForShapeId(shapeId);
+    if (shapePoints == null || shapePoints.length < 2) return null;
+
+    final stopLat = (stop.lat as num?)?.toDouble();
+    final stopLon = (stop.lon as num?)?.toDouble();
+    if (stopLat == null || stopLon == null) return null;
+
+    final vehiclePoint = LatLng(vehicle.latitude!, vehicle.longitude!);
+    final stopPoint = LatLng(stopLat, stopLon);
+    final remaining = RealtimeGeometry.remainingDistanceMeters(shapePoints, vehiclePoint, stopPoint);
+    if (remaining == null || remaining <= 0 || remaining.isNaN) return null;
+    final speed = (vehicle.speedMps != null && vehicle.speedMps! > 0.5) ? vehicle.speedMps! : 7.0;
+    final seconds = (remaining / speed).round();
+    if (seconds <= 0 || seconds > 3 * 3600) return null;
+    return DateTime.now().add(Duration(seconds: seconds));
+  }
+
+  Future<List<LatLng>?> _shapePointsForShapeId(String shapeId) async {
+    final cached = _shapePointsCache[shapeId];
+    if (cached != null && cached.isNotEmpty) return cached;
+    final rows = await (_db.select(_db.shapePoints)
+          ..where((s) => s.shapeId.equals(shapeId))
+          ..orderBy([(s) => drift.OrderingTerm(expression: s.sequence)])).get();
+    if (rows.isEmpty) return null;
+    final points = rows.map((s) => LatLng(s.lat, s.lon)).toList();
+    _shapePointsCache[shapeId] = points;
+    return points;
+  }
+
+  DateTime _dateTimeFromGtfsSeconds(DateTime baseDate, int seconds) {
+    final base = DateTime(baseDate.year, baseDate.month, baseDate.day);
+    return base.add(Duration(seconds: seconds));
+  }
+
+  DateTime _sortDepartureTime(_DepartureRow row) => row.estimatedTime ?? row.scheduledTime;
+
+  String _delaySuffix(_DepartureRow row) {
+    if (row.estimatedTime == null) return '';
+    final delta = row.estimatedTime!.difference(row.scheduledTime).inMinutes;
+    if (delta.abs() < 1) return '';
+    return delta > 0 ? ' (ritardo +$delta min)' : ' (anticipo ${delta.abs()} min)';
+  }
+
+  String _formatClock(DateTime dt) {
+    final local = dt.toLocal();
+    return '${local.hour.toString().padLeft(2, '0')}:${local.minute.toString().padLeft(2, '0')}';
   }
 
   int _parseGtfsTime(String timeStr) {
@@ -741,10 +984,21 @@ class _MapScreenFixedState extends State<MapScreenFixed> {
     }
   }
 
-  String _formatGtfsTime(int seconds) {
-    final h = (seconds ~/ 3600) % 24;
-    final m = (seconds % 3600) ~/ 60;
-    return '${h.toString().padLeft(2, '0')}:${m.toString().padLeft(2, '0')}';
-  }
+}
+
+class _DepartureRow {
+  final StopTime stopTime;
+  final dynamic trip;
+  final dynamic route;
+  final DateTime scheduledTime;
+  final DateTime? estimatedTime;
+
+  const _DepartureRow({
+    required this.stopTime,
+    required this.trip,
+    required this.route,
+    required this.scheduledTime,
+    required this.estimatedTime,
+  });
 }
 
