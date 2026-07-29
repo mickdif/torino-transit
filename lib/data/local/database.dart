@@ -1,0 +1,88 @@
+import 'dart:io';
+
+import 'package:drift/drift.dart';
+import 'package:drift/native.dart';
+import 'package:path/path.dart' as p;
+import 'package:path_provider/path_provider.dart';
+
+part 'database.g.dart';
+
+class Stops extends Table {
+  TextColumn get id => text()();
+  TextColumn get name => text()();
+  RealColumn get lat => real()();
+  RealColumn get lon => real()();
+
+  @override
+  Set<Column> get primaryKey => {id};
+}
+
+// Added Routes and ShapePoints tables
+class Routes extends Table {
+  TextColumn get id => text()();
+  TextColumn get shortName => text()();
+  TextColumn get longName => text().nullable()();
+  TextColumn get color => text().nullable()();
+
+  @override
+  Set<Column> get primaryKey => {id};
+}
+
+class ShapePoints extends Table {
+  TextColumn get shapeId => text()();
+  RealColumn get lat => real()();
+  RealColumn get lon => real()();
+  IntColumn get sequence => integer()();
+}
+
+class Trips extends Table {
+  TextColumn get id => text()();
+  TextColumn get routeId => text()();
+  TextColumn get serviceId => text().nullable()();
+  TextColumn get shapeId => text().nullable()();
+
+  @override
+  Set<Column> get primaryKey => {id};
+}
+
+class StopTimes extends Table {
+  TextColumn get tripId => text()();
+  TextColumn get arrivalTime => text()();
+  TextColumn get departureTime => text()();
+  TextColumn get stopId => text()();
+  IntColumn get stopSequence => integer()();
+
+  @override
+  Set<Column> get primaryKey => {tripId, stopSequence};
+}
+
+@DriftDatabase(tables: [Stops, Routes, ShapePoints, Trips, StopTimes])
+class AppDatabase extends _$AppDatabase {
+  AppDatabase() : super(_openConnection());
+
+  // Increment schemaVersion because we've added new tables
+  @override
+  int get schemaVersion => 3;
+
+  @override
+  MigrationStrategy get migration => MigrationStrategy(
+        // When creating the DB from scratch, create all tables
+        onCreate: (m) async {
+          await m.createAll();
+        },
+        // When upgrading schema version, create any new tables/columns
+        onUpgrade: (m, from, to) async {
+          if (from < to) {
+            await m.createAll();
+          }
+        },
+      );
+}
+
+LazyDatabase _openConnection() {
+  return LazyDatabase(() async {
+    final dir = await getApplicationDocumentsDirectory();
+    final file = File(p.join(dir.path, 'transit.sqlite'));
+    return NativeDatabase(file);
+  });
+}

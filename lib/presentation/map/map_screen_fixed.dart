@@ -1,0 +1,750 @@
+import 'package:flutter/material.dart';
+import 'package:flutter_map/flutter_map.dart';
+import 'package:latlong2/latlong.dart';
+import 'package:torino_transit/data/local/database.dart';
+import 'package:torino_transit/data/gtfs/gtfs_importer.dart';
+import 'package:torino_transit/data/gtfs/gtfs_service_calendar.dart';
+import 'package:drift/drift.dart' as drift;
+
+// Simple model for a route variant (route + service + shape)
+// key must be unique per variant e.g. '$routeId|$serviceId|$shapeId'
+class RouteVariant {
+  final String key;
+  final String routeId;
+  final String? serviceId;
+  final String? shapeId;
+  final int shapeCount;
+  final String label;
+  final bool activeToday;
+  RouteVariant({
+    required this.key,
+    required this.routeId,
+    this.serviceId,
+    this.shapeId,
+    required this.shapeCount,
+    required this.label,
+    required this.activeToday,
+  });
+}
+
+class RouteGroup {
+  final String shortName;
+  final String? longName;
+  final List<dynamic> routes;
+  RouteGroup({required this.shortName, required this.routes, this.longName});
+}
+
+class MapScreenFixed extends StatefulWidget {
+  const MapScreenFixed({super.key});
+
+  @override
+  State<MapScreenFixed> createState() => _MapScreenFixedState();
+}
+
+class _MapScreenFixedState extends State<MapScreenFixed> {
+  static final _torinoCenter = LatLng(45.0703, 7.6869);
+  final MapController _mapController = MapController();
+  double _currentZoom = 13.0;
+  LatLng _currentCenter = _torinoCenter;
+
+  final AppDatabase _db = AppDatabase();
+
+  // Available routes from DB (kept as dynamic to avoid name clashes with Flutter's Route type)
+  List _routes = [];
+  List<RouteGroup> _routeGroups = [];
+
+  // Variants: routeId -> list of variants (service/shape combinations)
+  final Map<String, List<RouteVariant>> _routeVariants = {};
+  // Lookup variantKey -> RouteVariant
+  final Map<String, RouteVariant> _variantsByKey = {};
+  // Selected variants (keys)
+  final Set<String> _selectedVariantKeys = {};
+
+  // Map variantKey -> polyline points
+  final Map<String, List<LatLng>> _variantPointsMap = {};
+  // Map variantKey -> display color
+  final Map<String, Color> _variantColors = {};
+
+  // Markers for stops belonging to selected variants
+  List<Marker> _selectedStopMarkers = [];
+  // Zoom threshold above which stop markers are shown
+  final double _stopsZoomThreshold = 15.0;
+
+  GtfsServiceCalendar? _serviceCalendar;
+  bool _showAllVariants = false;
+
+  // Simple model for a route variant (route + service + shape)
+  // key must be unique per variant e.g. '$routeId|$serviceId|$shapeId'
+
+  @override
+  void initState() {
+    super.initState();
+    _loadRouteData();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(title: const Text('Torino Transit')),
+      body: Stack(
+        children: [
+          FlutterMap(
+            mapController: _mapController,
+            options: MapOptions(
+              center: _torinoCenter,
+              zoom: _currentZoom,
+              minZoom: 0,
+              maxZoom: 19,
+              onPositionChanged: (pos, hasGesture) {
+                final prevZoom = _currentZoom;
+                final newZoom = pos.zoom ?? _currentZoom;
+                final newCenter = pos.center ?? _currentCenter;
+                final wasBelow = prevZoom < _stopsZoomThreshold;
+                final nowAbove = newZoom >= _stopsZoomThreshold;
+                setState(() {
+                  _currentZoom = newZoom;
+                  _currentCenter = newCenter;
+                });
+                // If we've just zoomed in beyond the threshold, (re)load stop markers
+                if (wasBelow && nowAbove) {
+                  _loadStopsForSelectedVariants();
+                }
+              },
+            ),
+            children: [
+              TileLayer(
+                urlTemplate: 'https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png',
+                subdomains: const ['a', 'b', 'c'],
+                userAgentPackageName: 'it.example.torino_transit',
+                maxNativeZoom: 19,
+                maxZoom: 19,
+                backgroundColor: Colors.grey.shade200,
+              ),
+
+               if (_variantPointsMap.isNotEmpty)
+                 PolylineLayer(
+                   polylines: _variantPointsMap.entries
+                       .where((e) => _selectedVariantKeys.contains(e.key))
+                       .map((e) {
+                     final color = _variantColors[e.key] ?? Colors.blueAccent;
+                     return Polyline(points: e.value, strokeWidth: 4.0, color: color);
+                   }).toList(),
+                 ),
+
+               // Show stop markers for selected variants only when zoomed in enough
+               if (_selectedStopMarkers.isNotEmpty && _currentZoom >= _stopsZoomThreshold)
+                 MarkerLayer(markers: _selectedStopMarkers),
+            ],
+          ),
+
+          Positioned(
+            right: 12,
+            bottom: 12,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                FloatingActionButton(
+                  heroTag: 'zoom_in',
+                  mini: true,
+                  onPressed: () {
+                    final newZoom = (_currentZoom + 1).clamp(0.0, 19.0);
+                    _mapController.move(_currentCenter, newZoom);
+                    setState(() => _currentZoom = newZoom);
+                  },
+                  child: const Icon(Icons.add),
+                ),
+                const SizedBox(height: 8),
+                FloatingActionButton(
+                  heroTag: 'zoom_out',
+                  mini: true,
+                  onPressed: () {
+                    final newZoom = (_currentZoom - 1).clamp(0.0, 19.0);
+                    _mapController.move(_currentCenter, newZoom);
+                    setState(() => _currentZoom = newZoom);
+                  },
+                  child: const Icon(Icons.remove),
+                ),
+                const SizedBox(height: 8),
+                FloatingActionButton(
+                  heroTag: 'zoom_reset',
+                  mini: true,
+                  onPressed: () {
+                    final resetZoom = 13.0;
+                    _mapController.move(_torinoCenter, resetZoom);
+                    setState(() {
+                      _currentZoom = resetZoom;
+                      _currentCenter = _torinoCenter;
+                    });
+                  },
+                  child: const Icon(Icons.my_location),
+                ),
+              ],
+            ),
+          ),
+
+          // Route selector button (top-left)
+          Positioned(
+            left: 12,
+            top: 12,
+            child: FloatingActionButton(
+              heroTag: 'routes_menu',
+              mini: true,
+              onPressed: _openRouteSelector,
+              child: const Icon(Icons.directions_bus),
+            ),
+          ),
+
+          Positioned(
+            right: 12,
+            top: 12,
+            child: FloatingActionButton(
+              heroTag: 'debug_db',
+              mini: true,
+              onPressed: _debugDbStats,
+              child: const Icon(Icons.info_outline),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Future<void> _loadRouteData() async {
+    final routes = await _db.select(_db.routes).get();
+    _routes = routes;
+    _routeGroups = _buildRouteGroups(routes);
+
+    _serviceCalendar ??= await GtfsServiceCalendar.loadFromAssets();
+
+    // Build variants (service/shape combinations) for each route
+    await _buildRouteVariants();
+
+    // Clear existing polylines/colors and reload only for selected variants
+    _variantPointsMap.clear();
+    _variantColors.clear();
+
+    // Load shapes for selected variants (if any)
+    for (final key in _selectedVariantKeys) {
+      final v = _variantsByKey[key];
+      if (v != null) {
+        await _loadVariantShape(v);
+      }
+    }
+
+    // Load stops for selected variants
+    await _loadStopsForSelectedVariants();
+
+    if (!mounted) return;
+    setState(() {});
+  }
+
+  Future<void> _buildRouteVariants() async {
+    _routeVariants.clear();
+    _variantsByKey.clear();
+
+    final today = DateTime.now();
+
+    for (final rt in _routes) {
+      final routeId = rt.id as String;
+      final tripsForRoute = await (_db.select(_db.trips)..where((t) => t.routeId.equals(routeId))).get();
+      final Map<String, Set<String>> serviceToShapes = {};
+      for (final tr in tripsForRoute) {
+        final serviceId = (tr.serviceId ?? '').toString();
+        final shapeId = (tr.shapeId ?? '').toString();
+        serviceToShapes.putIfAbsent(serviceId, () => <String>{});
+        if (shapeId.isNotEmpty) serviceToShapes[serviceId]!.add(shapeId);
+      }
+
+      final variants = <RouteVariant>[];
+      serviceToShapes.forEach((serviceId, shapeSet) {
+        final serviceLabel = serviceId.isEmpty ? 'default' : (_serviceCalendar?.labelFor(serviceId) ?? _friendlyServiceLabel(serviceId));
+        final isActive = serviceId.isEmpty ? true : (_serviceCalendar?.isActive(serviceId, today) ?? true);
+        final sortedShapes = shapeSet.toList()..sort();
+        final primaryShapeId = sortedShapes.isNotEmpty ? sortedShapes.first : null;
+        final key = '$routeId|$serviceId';
+        final label = serviceId.isEmpty ? rt.shortName : '${rt.shortName} - $serviceLabel';
+        final shapeNote = shapeSet.length > 1 ? ' (${shapeSet.length} tracciati)' : '';
+        final v = RouteVariant(
+          key: key,
+          routeId: routeId,
+          serviceId: serviceId.isEmpty ? null : serviceId,
+          shapeId: primaryShapeId,
+          shapeCount: shapeSet.length,
+          label: '$label$shapeNote',
+          activeToday: isActive,
+        );
+        variants.add(v);
+        _variantsByKey[key] = v;
+      });
+
+      // If route had no trips at all, still add a default variant
+      if (variants.isEmpty) {
+        final key = '$routeId|';
+        final label = '${rt.shortName}';
+        final v = RouteVariant(
+          key: key,
+          routeId: routeId,
+          serviceId: null,
+          shapeId: null,
+          shapeCount: 0,
+          label: label,
+          activeToday: true,
+        );
+        variants.add(v);
+        _variantsByKey[key] = v;
+      }
+
+      _routeVariants[routeId] = variants;
+    }
+
+    _selectedVariantKeys.removeWhere((k) => !_variantsByKey.containsKey(k));
+    final activeKeys = _variantsByKey.values.where((v) => v.activeToday).map((v) => v.key).toSet();
+    if (!_showAllVariants) {
+      _selectedVariantKeys.removeWhere((k) => !activeKeys.contains(k));
+      if (_selectedVariantKeys.isEmpty) {
+        _selectedVariantKeys.addAll(activeKeys);
+      }
+    } else if (_selectedVariantKeys.isEmpty) {
+      _selectedVariantKeys.addAll(activeKeys);
+      if (_selectedVariantKeys.isEmpty && _variantsByKey.isNotEmpty) {
+        _selectedVariantKeys.add(_variantsByKey.keys.first);
+      }
+    }
+  }
+
+  List<RouteGroup> _buildRouteGroups(List routes) {
+    final byShortName = <String, List<dynamic>>{};
+    for (final r in routes) {
+      final shortName = (r.shortName ?? '').toString().trim().isEmpty ? (r.id ?? '').toString() : r.shortName.toString().trim();
+      byShortName.putIfAbsent(shortName, () => <dynamic>[]).add(r);
+    }
+
+    final groups = byShortName.entries.map((entry) {
+      final routesInGroup = entry.value;
+      String? longName;
+      for (final r in routesInGroup) {
+        final ln = (r.longName ?? '').toString().trim();
+        if (ln.isNotEmpty) {
+          longName = ln;
+          break;
+        }
+      }
+      return RouteGroup(shortName: entry.key, longName: longName, routes: routesInGroup);
+    }).toList();
+
+    groups.sort((a, b) => a.shortName.compareTo(b.shortName));
+    return groups;
+  }
+
+  Future<void> _loadVariantShape(RouteVariant v) async {
+    try {
+      if (v.shapeId == null || v.shapeId!.isEmpty) return;
+      final shapeRows = await (_db.select(_db.shapePoints)
+        ..where((s) => s.shapeId.equals(v.shapeId!))
+        ..orderBy([(s) => drift.OrderingTerm(expression: s.sequence)])).get();
+      final points = shapeRows.map((s) => LatLng(s.lat, s.lon)).toList();
+      _variantPointsMap[v.key] = points;
+      // color per variant: try route color first
+      dynamic route;
+      for (final r in _routes) {
+        if (r.id == v.routeId) {
+          route = r;
+          break;
+        }
+      }
+      final color = _parseColor(route?.color as String?, _variantColors.length);
+      _variantColors[v.key] = color;
+      if (mounted) setState(() {});
+      _fitToSelectedVariants();
+    } catch (e) {
+      debugPrint('Failed loading variant shape ${v.key}: $e');
+    }
+  }
+
+  void _fitToSelectedVariants() {
+    final allPoints = _variantPointsMap.entries
+        .where((e) => _selectedVariantKeys.contains(e.key))
+        .expand((e) => e.value)
+        .toList();
+    if (allPoints.isEmpty) return;
+    try {
+      final bounds = LatLngBounds.fromPoints(allPoints);
+      _mapController.fitBounds(bounds, options: FitBoundsOptions(padding: EdgeInsets.all(40)));
+    } catch (e) {
+      debugPrint('fitBounds failed: $e');
+    }
+  }
+
+  Future<void> _loadStopsForSelectedVariants() async {
+    _selectedStopMarkers = [];
+    // Don't load stops if zoom is too small
+    if (_currentZoom < _stopsZoomThreshold) {
+      if (mounted) setState(() {});
+      return;
+    }
+    if (_selectedVariantKeys.isEmpty) {
+      if (mounted) setState(() {});
+      return;
+    }
+
+    try {
+      final tripIds = <String>{};
+      for (final key in _selectedVariantKeys) {
+        final v = _variantsByKey[key];
+        if (v == null) continue;
+        final tripsQuery = _db.select(_db.trips);
+          final trips = await (tripsQuery
+          ..where((t) {
+            drift.Expression<bool> expr = t.routeId.equals(v.routeId);
+            if (v.serviceId != null && v.serviceId!.isNotEmpty) expr = expr & t.serviceId.equals(v.serviceId!);
+            return expr;
+          })).get();
+        for (final t in trips) {
+          tripIds.add(t.id);
+        }
+      }
+
+      if (tripIds.isEmpty) {
+        if (mounted) setState(() {});
+        return;
+      }
+
+      final stopTimes = await (_db.select(_db.stopTimes)..where((st) => st.tripId.isIn(tripIds.toList()))).get();
+      final stopIds = stopTimes.map((st) => st.stopId).toSet().toList();
+      if (stopIds.isEmpty) {
+        if (mounted) setState(() {});
+        return;
+      }
+
+      var stops = await (_db.select(_db.stops)..where((s) => s.id.isIn(stopIds))).get();
+
+      // If we can get visible bounds from the map, filter stops to the viewport
+      try {
+        final bounds = _mapController.bounds;
+        if (bounds != null) {
+          stops = stops.where((stop) => bounds.contains(LatLng(stop.lat, stop.lon))).toList();
+        }
+      } catch (_) {
+        // ignore if bounds not available
+      }
+
+      final markers = <Marker>[];
+      for (final stop in stops) {
+        markers.add(Marker(
+          width: 40,
+          height: 40,
+          point: LatLng(stop.lat, stop.lon),
+          builder: (ctx) => GestureDetector(
+            onTap: () => _showNextDepartures(stop.id, variantKeys: Set<String>.from(_selectedVariantKeys)),
+            child: const Icon(Icons.location_on, color: Colors.red, size: 32),
+          ),
+        ));
+      }
+
+      _selectedStopMarkers = markers;
+      if (mounted) setState(() {});
+    } catch (e) {
+      debugPrint('Failed loading stops for selected variants: $e');
+    }
+  }
+
+  Color _parseColor(String? colorStr, int fallbackIndex) {
+    final defaultColor = Colors.primaries[fallbackIndex % Colors.primaries.length];
+    if (colorStr == null || colorStr.trim().isEmpty) return defaultColor;
+    var s = colorStr.trim();
+    if (s.startsWith('#')) s = s.substring(1);
+    if (s.startsWith('0x')) s = s.replaceFirst('0x', '');
+    if (s.length == 3) s = s.split('').map((c) => '$c$c').join();
+    if (s.length == 6) s = 'FF$s';
+    if (s.length != 8) return defaultColor;
+    try {
+      return Color(int.parse('0x$s'));
+    } catch (_) {
+      return defaultColor;
+    }
+  }
+
+  String _friendlyServiceLabel(String? serviceId) {
+    final s = (serviceId ?? '').trim();
+    if (s.isEmpty) return 'default';
+    final low = s.toLowerCase();
+    if (low.contains('fest') || low.contains('sun') || low.contains('dom') || low.contains('holiday')) return 'festivo';
+    if (low.contains('sat') || low.contains('sab')) return 'sabato';
+    if (low.contains('week') || low.contains('fer') || low.contains('wd') || low.contains('work') || low.contains('lavor')) return 'feriale';
+    return serviceId!;
+  }
+
+  Future<void> _openRouteSelector() async {
+    if (!mounted) return;
+    await showModalBottomSheet(
+      context: context,
+      builder: (ctx) {
+        return StatefulBuilder(builder: (ctx2, setModalState) {
+          return SizedBox(
+            height: 560,
+            child: Column(
+              children: [
+                Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                  child: Row(
+                    children: [
+                      Expanded(child: Text('Seleziona linee / variante', style: Theme.of(context).textTheme.titleLarge)),
+                      Row(
+                        children: [
+                          const Text('Solo attive'),
+                          Switch(
+                            value: !_showAllVariants,
+                            onChanged: (v) {
+                              _showAllVariants = !v;
+                              setModalState(() {});
+                            },
+                          ),
+                        ],
+                      ),
+                      TextButton(
+                        onPressed: () async {
+                          // select all variants
+                          _selectedVariantKeys.addAll(_variantsByKey.keys);
+                          // load shapes and stops
+                          for (final k in _selectedVariantKeys) {
+                            final v = _variantsByKey[k];
+                            if (v != null) await _loadVariantShape(v);
+                          }
+                          await _loadStopsForSelectedVariants();
+                          setModalState(() {});
+                        },
+                        child: const Text('Tutte'),
+                      ),
+                      TextButton(
+                        onPressed: () {
+                          _selectedVariantKeys.clear();
+                          _variantPointsMap.clear();
+                          _variantColors.clear();
+                          _selectedStopMarkers.clear();
+                          setModalState(() {});
+                          setState(() {});
+                        },
+                        child: const Text('Nessuna'),
+                      ),
+                    ],
+                  ),
+                ),
+                const Divider(height: 1),
+                Expanded(
+                  child: ListView.builder(
+                    itemCount: _routeGroups.length,
+                    itemBuilder: (context, index) {
+                      final group = _routeGroups[index];
+                      final groupRoutes = group.routes;
+                      final groupKey = group.shortName;
+                      final allGroupVariants = <RouteVariant>[];
+                      for (final r in groupRoutes) {
+                        final routeId = r.id as String;
+                        allGroupVariants.addAll((_routeVariants[routeId] ?? []).where((v) => _showAllVariants || v.activeToday));
+                      }
+                      return ExpansionTile(
+                        title: Text(group.longName != null ? '${group.shortName} - ${group.longName}' : group.shortName),
+                        subtitle: _showAllVariants ? null : const Text('Solo varianti attive oggi'),
+                        children: allGroupVariants.map((v) {
+                          final isSelected = _selectedVariantKeys.contains(v.key);
+                          final route = _routes.firstWhere((r) => r.id == v.routeId);
+                          final color = _variantColors[v.key] ?? _parseColor(route.color as String?, index);
+                          return CheckboxListTile(
+                            value: isSelected,
+                            onChanged: (val) async {
+                              if (val == true) {
+                                _selectedVariantKeys.add(v.key);
+                                await _loadVariantShape(v);
+                              } else {
+                                _selectedVariantKeys.remove(v.key);
+                                _variantPointsMap.remove(v.key);
+                                _variantColors.remove(v.key);
+                                setState(() {});
+                              }
+                              await _loadStopsForSelectedVariants();
+                              setModalState(() {});
+                            },
+                            title: Text(v.label),
+                            subtitle: Text(v.activeToday ? 'attiva oggi' : 'non attiva oggi'),
+                            secondary: CircleAvatar(backgroundColor: color, child: Text(groupKey, style: const TextStyle(color: Colors.white, fontSize: 12))),
+                          );
+                        }).toList(),
+                      );
+                    },
+                  ),
+                ),
+              ],
+            ),
+          );
+        });
+      },
+    );
+  }
+
+  Future<void> _debugDbStats() async {
+    final stops = await _db.select(_db.stops).get();
+    final routes = await _db.select(_db.routes).get();
+    final trips = await _db.select(_db.trips).get();
+    final stps = await _db.select(_db.stopTimes).get();
+    final shapes = await _db.select(_db.shapePoints).get();
+
+    final info = <String>[];
+    info.add('stops: ${stops.length}');
+    info.add('routes: ${routes.length}');
+    info.add('trips: ${trips.length}');
+    info.add('stop_times: ${stps.length}');
+    info.add('shape_points: ${shapes.length}');
+
+    if (!mounted) return;
+    showModalBottomSheet(
+      context: context,
+      builder: (ctx) => Padding(
+        padding: const EdgeInsets.all(16.0),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text('DB stats', style: Theme.of(context).textTheme.titleLarge),
+            const SizedBox(height: 8),
+            for (final s in info) Padding(padding: const EdgeInsets.symmetric(vertical: 4), child: Text(s)),
+            const SizedBox(height: 8),
+            Row(
+              children: [
+                ElevatedButton(
+                  onPressed: () {
+                    Navigator.of(ctx).pop();
+                    _loadRouteData();
+                  },
+                  child: const Text('Force reload route'),
+                ),
+                const SizedBox(width: 8),
+                ElevatedButton(
+                    onPressed: () async {
+                      Navigator.of(ctx).pop();
+                      // Import only routes/trips/shapes from bundled assets (skip stops)
+                      final snack = ScaffoldMessenger.of(context);
+                      snack.showSnackBar(const SnackBar(content: Text('Importing GTFS routes...')));
+                      final importer = GtfsImporter(_db);
+                      await importer.importRoutes();
+                      await importer.importTrips();
+                      await importer.importShapes();
+                      snack.showSnackBar(const SnackBar(content: Text('GTFS import completed')));
+                      _loadRouteData();
+                    },
+                  child: const Text('Import GTFS (assets)'),
+                ),
+              ],
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Future<void> _showNextDepartures(String stopId, {Set<String>? variantKeys, Set<String>? routeIds}) async {
+    final now = DateTime.now();
+    final secondsNow = now.hour * 3600 + now.minute * 60 + now.second;
+
+    // Collect trip ids for the provided variants or routes (or all trips if none provided)
+    final tripIds = <String>{};
+    if (variantKeys != null && variantKeys.isNotEmpty) {
+      for (final key in variantKeys) {
+        final v = _variantsByKey[key];
+        if (v == null) continue;
+        final tripsQuery = _db.select(_db.trips);
+        final trips = await (tripsQuery
+          ..where((t) {
+            drift.Expression<bool> expr = t.routeId.equals(v.routeId);
+            if (v.serviceId != null && v.serviceId!.isNotEmpty) expr = expr & t.serviceId.equals(v.serviceId!);
+            if (v.shapeId != null && v.shapeId!.isNotEmpty) expr = expr & t.shapeId.equals(v.shapeId!);
+            return expr;
+          })).get();
+        for (final t in trips) {
+          tripIds.add(t.id);
+        }
+      }
+    } else if (routeIds != null && routeIds.isNotEmpty) {
+      final tripsForRoutes = await (_db.select(_db.trips)..where((t) => t.routeId.isIn(routeIds.toList()))).get();
+      tripIds.addAll(tripsForRoutes.map((t) => t.id));
+    } else {
+      final allTrips = await _db.select(_db.trips).get();
+      tripIds.addAll(allTrips.map((t) => t.id));
+    }
+
+    final allStopTimes = await (_db.select(_db.stopTimes)..where((st) => st.stopId.equals(stopId))).get();
+    final filtered = allStopTimes.where((st) => tripIds.contains(st.tripId)).toList();
+
+    final parsed = <Map<String, dynamic>>[];
+    for (final st in filtered) {
+      final secs = _parseGtfsTime(st.departureTime);
+      parsed.add({'st': st, 'secs': secs});
+    }
+
+    parsed.sort((a, b) => (a['secs'] as int).compareTo(b['secs'] as int));
+
+    final results = <Map<String, dynamic>>[];
+    for (final p in parsed) {
+      if ((p['secs'] as int) >= secondsNow) {
+        results.add(p);
+        if (results.length >= 3) break;
+      }
+    }
+    if (results.length < 3) {
+      for (final p in parsed) {
+        if (!results.contains(p)) {
+          results.add(p);
+          if (results.length >= 3) break;
+        }
+      }
+    }
+
+    final lines = <String>[];
+    for (final r in results) {
+      final st = r['st'] as StopTime;
+      final secs = r['secs'] as int;
+      final timeLabel = _formatGtfsTime(secs);
+      final trip = await (_db.select(_db.trips)..where((t) => t.id.equals(st.tripId))).getSingleOrNull();
+      final headsign = trip?.serviceId ?? '';
+      lines.add('$timeLabel ${headsign.isNotEmpty ? '- $headsign' : ''}');
+    }
+
+    if (lines.isEmpty) lines.add('Nessuna corsa trovata');
+
+    if (!mounted) return;
+    showModalBottomSheet(
+      context: context,
+      builder: (ctx) => Padding(
+        padding: const EdgeInsets.all(16.0),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text('Prossime corse', style: Theme.of(context).textTheme.titleLarge),
+            const SizedBox(height: 8),
+            for (final l in lines) Padding(padding: const EdgeInsets.symmetric(vertical: 4), child: Text(l)),
+          ],
+        ),
+      ),
+    );
+  }
+
+  int _parseGtfsTime(String timeStr) {
+    try {
+      final parts = timeStr.split(':');
+      if (parts.length < 3) return 0;
+      final h = int.parse(parts[0]);
+      final m = int.parse(parts[1]);
+      final s = int.parse(parts[2]);
+      return h * 3600 + m * 60 + s;
+    } catch (_) {
+      return 0;
+    }
+  }
+
+  String _formatGtfsTime(int seconds) {
+    final h = (seconds ~/ 3600) % 24;
+    final m = (seconds % 3600) ~/ 60;
+    return '${h.toString().padLeft(2, '0')}:${m.toString().padLeft(2, '0')}';
+  }
+}
+
