@@ -287,39 +287,78 @@ class _MapScreenFixedState extends State<MapScreenFixed> {
     for (final rt in _routes) {
       final routeId = rt.id as String;
       final tripsForRoute = await (_db.select(_db.trips)..where((t) => t.routeId.equals(routeId))).get();
-      final Map<String, Set<String>> serviceToShapes = {};
+
+      // Build a mapping: serviceId -> shapeId -> list of trips (so we can create a variant per shape/direction)
+      final Map<String, Map<String, List<dynamic>>> serviceShapeMap = {};
       for (final tr in tripsForRoute) {
         final serviceId = (tr.serviceId ?? '').toString();
         final shapeId = (tr.shapeId ?? '').toString();
-        serviceToShapes.putIfAbsent(serviceId, () => <String>{});
-        if (shapeId.isNotEmpty) serviceToShapes[serviceId]!.add(shapeId);
+        serviceShapeMap.putIfAbsent(serviceId, () => {});
+        serviceShapeMap[serviceId]!.putIfAbsent(shapeId, () => []).add(tr);
       }
 
       final variants = <RouteVariant>[];
-      serviceToShapes.forEach((serviceId, shapeSet) {
+
+      for (final serviceEntry in serviceShapeMap.entries) {
+        final serviceId = serviceEntry.key;
+        final shapeMap = serviceEntry.value;
         final serviceLabel = serviceId.isEmpty ? 'default' : (_serviceCalendar?.labelFor(serviceId) ?? _friendlyServiceLabel(serviceId));
-        final isActive = serviceId.isEmpty ? true : (_serviceCalendar?.isActive(serviceId, today) ?? true);
-        final sortedShapes = shapeSet.toList()..sort();
-        final primaryShapeId = sortedShapes.isNotEmpty ? sortedShapes.first : null;
-        final key = '$routeId|$serviceId';
-        final label = serviceId.isEmpty ? rt.shortName : '${rt.shortName} - $serviceLabel';
-        final shapeNote = shapeSet.length > 1 ? ' (${shapeSet.length} tracciati)' : '';
-        final v = RouteVariant(
-          key: key,
-          routeId: routeId,
-          serviceId: serviceId.isEmpty ? null : serviceId,
-          shapeId: primaryShapeId,
-          shapeCount: shapeSet.length,
-          label: '$label$shapeNote',
-          activeToday: isActive,
-        );
-        variants.add(v);
-        _variantsByKey[key] = v;
-      });
+        final isServiceActive = serviceId.isEmpty ? true : (_serviceCalendar?.isActive(serviceId, today) ?? true);
+
+        for (final shapeEntry in shapeMap.entries) {
+          final shapeId = shapeEntry.key;
+          final tripsList = shapeEntry.value;
+          final key = '$routeId|$serviceId|$shapeId';
+
+          final baseLabel = serviceId.isEmpty ? rt.shortName : '${rt.shortName} - $serviceLabel';
+          String directionNote = '';
+          int shapeCount = 1;
+
+          // Try to infer a human-friendly direction label from the trip's first/last stops
+          if (tripsList.isNotEmpty) {
+            try {
+              final sampleTrip = tripsList.first;
+              final tripId = sampleTrip.id as String;
+              final stopTimes = await (_db.select(_db.stopTimes)
+                    ..where((st) => st.tripId.equals(tripId))
+                    ..orderBy([(st) => drift.OrderingTerm(expression: st.stopSequence)])
+                  ).get();
+              if (stopTimes.isNotEmpty) {
+                final startStopId = stopTimes.first.stopId;
+                final endStopId = stopTimes.last.stopId;
+                final stopsRows = await (_db.select(_db.stops)..where((s) => s.id.isIn([startStopId, endStopId]))).get();
+                final stopsById = {for (final s in stopsRows) s.id: s};
+                final startName = stopsById[startStopId]?.name ?? startStopId;
+                final endName = stopsById[endStopId]?.name ?? endStopId;
+                directionNote = '$startName → $endName';
+              } else if (shapeId.isNotEmpty) {
+                directionNote = 'tracciato $shapeId';
+              }
+            } catch (e) {
+              if (shapeId.isNotEmpty) directionNote = 'tracciato $shapeId';
+            }
+          } else if (shapeId.isNotEmpty) {
+            directionNote = 'tracciato $shapeId';
+          }
+
+          final label = directionNote.isNotEmpty ? '$baseLabel • $directionNote' : baseLabel;
+          final v = RouteVariant(
+            key: key,
+            routeId: routeId,
+            serviceId: serviceId.isEmpty ? null : serviceId,
+            shapeId: shapeId.isEmpty ? null : shapeId,
+            shapeCount: shapeCount,
+            label: label,
+            activeToday: isServiceActive && tripsList.isNotEmpty,
+          );
+          variants.add(v);
+          _variantsByKey[key] = v;
+        }
+      }
 
       // If route had no trips at all, still add a default variant
       if (variants.isEmpty) {
-        final key = '$routeId|';
+        final key = '$routeId||';
         final label = '${rt.shortName}';
         final v = RouteVariant(
           key: key,
@@ -372,8 +411,27 @@ class _MapScreenFixedState extends State<MapScreenFixed> {
       return RouteGroup(shortName: entry.key, longName: longName, routes: routesInGroup);
     }).toList();
 
-    groups.sort((a, b) => a.shortName.compareTo(b.shortName));
+    groups.sort((a, b) => _compareRouteShortName(a.shortName, b.shortName));
     return groups;
+  }
+
+  // Compare route short names numerically when possible so that '10' comes before '11' and '100' after '99'.
+  // If both names have a leading number, compare those numbers first and fall back to suffix comparison.
+  int _compareRouteShortName(String a, String b) {
+    final numRe = RegExp(r'^(\d+)');
+    final ma = numRe.firstMatch(a);
+    final mb = numRe.firstMatch(b);
+    final na = ma != null ? int.tryParse(ma.group(1)!) : null;
+    final nb = mb != null ? int.tryParse(mb.group(1)!) : null;
+    if (na != null && nb != null) {
+      if (na != nb) return na.compareTo(nb);
+      final sa = a.substring(ma!.group(1)!.length);
+      final sb = b.substring(mb!.group(1)!.length);
+      return sa.compareTo(sb);
+    }
+    if (na != null && nb == null) return -1;
+    if (na == null && nb != null) return 1;
+    return a.compareTo(b);
   }
 
   Future<void> _loadVariantShape(RouteVariant v) async {
@@ -516,10 +574,11 @@ class _MapScreenFixedState extends State<MapScreenFixed> {
         final v = _variantsByKey[key];
         if (v == null) continue;
         final tripsQuery = _db.select(_db.trips);
-          final trips = await (tripsQuery
+        final trips = await (tripsQuery
           ..where((t) {
             drift.Expression<bool> expr = t.routeId.equals(v.routeId);
             if (v.serviceId != null && v.serviceId!.isNotEmpty) expr = expr & t.serviceId.equals(v.serviceId!);
+            if (v.shapeId != null && v.shapeId!.isNotEmpty) expr = expr & t.shapeId.equals(v.shapeId!);
             return expr;
           })).get();
         for (final t in trips) {
