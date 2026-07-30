@@ -101,6 +101,13 @@ class _MapScreenFixedState extends State<MapScreenFixed> {
   // Zoom threshold above which stop markers are shown
   final double _stopsZoomThreshold = 15.0;
 
+  // When true, stop markers render as badges listing the short names of the
+  // routes serving them (filtered by _activeRouteFilter) instead of a plain pin.
+  bool _showStopRouteBadges = false;
+  // stopId -> sorted route short names serving it, refreshed whenever stop
+  // markers are (re)loaded while _showStopRouteBadges is enabled.
+  Map<String, List<String>> _stopRouteNames = {};
+
   GtfsServiceCalendar? _serviceCalendar;
   // Active filter for which routes should be shown in the selector / used when
   // querying viewport stops. Default to urbano ('U') as requested, but note
@@ -290,14 +297,6 @@ class _MapScreenFixedState extends State<MapScreenFixed> {
                   },
                 ),
 
-              Builder(
-                builder: (_) {
-                  final vehicleMarkers = _buildVehicleMarkers();
-                  if (vehicleMarkers.isEmpty) return const SizedBox.shrink();
-                  return MarkerLayer(markers: vehicleMarkers);
-                },
-              ),
-
               // Viewport stops (toggled by the user) - only when zoomed in enough
               if (_viewportStopMarkers.isNotEmpty &&
                   _currentZoom >= _stopsZoomThreshold)
@@ -307,6 +306,16 @@ class _MapScreenFixedState extends State<MapScreenFixed> {
               if (_selectedStopMarkers.isNotEmpty &&
                   _currentZoom >= _stopsZoomThreshold)
                 MarkerLayer(markers: _selectedStopMarkers),
+
+              // Vehicles (including the highlighted trip's red arrow) painted last
+              // so they stay on top of stop pins/badges instead of being hidden under them.
+              Builder(
+                builder: (_) {
+                  final vehicleMarkers = _buildVehicleMarkers();
+                  if (vehicleMarkers.isEmpty) return const SizedBox.shrink();
+                  return MarkerLayer(markers: vehicleMarkers);
+                },
+              ),
             ],
           ),
 
@@ -376,6 +385,24 @@ class _MapScreenFixedState extends State<MapScreenFixed> {
               mini: true,
               onPressed: _toggleViewportStops,
               child: const Icon(Icons.place),
+            ),
+          ),
+
+          // Button to toggle showing which routes serve each visible stop
+          Positioned(
+            left: 12,
+            top: 132,
+            child: FloatingActionButton(
+              heroTag: 'stop_route_badges',
+              mini: true,
+              backgroundColor: _showStopRouteBadges
+                  ? Theme.of(context).colorScheme.primary
+                  : null,
+              foregroundColor: _showStopRouteBadges
+                  ? Theme.of(context).colorScheme.onPrimary
+                  : null,
+              onPressed: _toggleStopRouteBadges,
+              child: const Icon(Icons.route),
             ),
           ),
 
@@ -851,19 +878,21 @@ class _MapScreenFixedState extends State<MapScreenFixed> {
         // ignore if bounds not available
       }
 
+      if (_showStopRouteBadges) {
+        await _loadRouteNamesForStops(stops.map((s) => s.id).toList());
+      }
+
       final markers = <Marker>[];
       for (final stop in stops) {
         markers.add(
-          Marker(
-            width: 40,
-            height: 40,
-            point: LatLng(stop.lat, stop.lon),
-            builder: (ctx) => GestureDetector(
-              onTap: () => _showNextDepartures(
-                stop.id,
-                variantKeys: Set<String>.from(_selectedVariantKeys),
-              ),
-              child: const Icon(Icons.location_on, color: Colors.red, size: 32),
+          _buildStopMarker(
+            stopId: stop.id,
+            lat: stop.lat,
+            lon: stop.lon,
+            pinColor: Colors.red,
+            onTap: () => _showNextDepartures(
+              stop.id,
+              variantKeys: Set<String>.from(_selectedVariantKeys),
             ),
           ),
         );
@@ -874,6 +903,123 @@ class _MapScreenFixedState extends State<MapScreenFixed> {
     } catch (e) {
       debugPrint('Failed loading stops for selected variants: $e');
     }
+  }
+
+  // Builds either a plain pin or, when _showStopRouteBadges is on and route
+  // names were fetched for this stop, a compact badge listing them (capped to
+  // 3 + "+N" so hub stops with many lines stay readable).
+  Marker _buildStopMarker({
+    required String stopId,
+    required double lat,
+    required double lon,
+    required Color pinColor,
+    required VoidCallback onTap,
+  }) {
+    final routeNames = _stopRouteNames[stopId];
+    if (_showStopRouteBadges && routeNames != null && routeNames.isNotEmpty) {
+      final shown = routeNames.take(3).join(' ');
+      final extra = routeNames.length > 3 ? ' +${routeNames.length - 3}' : '';
+      final label = '$shown$extra';
+      // Size the badge to the label instead of truncating it — route codes
+      // are short, so this stays compact while still showing everything.
+      final width = (label.length * 7.0 + 16).clamp(32.0, 110.0);
+      return Marker(
+        width: width,
+        height: 24,
+        point: LatLng(lat, lon),
+        builder: (ctx) => GestureDetector(
+          onTap: onTap,
+          child: Container(
+            alignment: Alignment.center,
+            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 3),
+            decoration: BoxDecoration(
+              color: pinColor,
+              borderRadius: BorderRadius.circular(10),
+              border: Border.all(color: Colors.white, width: 1.5),
+            ),
+            child: Text(
+              label,
+              maxLines: 1,
+              overflow: TextOverflow.visible,
+              style: const TextStyle(
+                color: Colors.white,
+                fontSize: 10,
+                fontWeight: FontWeight.bold,
+              ),
+            ),
+          ),
+        ),
+      );
+    }
+    return Marker(
+      width: 40,
+      height: 40,
+      point: LatLng(lat, lon),
+      builder: (ctx) => GestureDetector(
+        onTap: onTap,
+        child: Icon(Icons.location_on, color: pinColor, size: 28),
+      ),
+    );
+  }
+
+  // Aggregates, per stop, the short names of routes serving it (respecting
+  // _activeRouteFilter) via a single grouped query instead of one query per marker.
+  Future<void> _loadRouteNamesForStops(List<String> stopIds) async {
+    if (stopIds.isEmpty) {
+      _stopRouteNames = {};
+      return;
+    }
+    final placeholders = List.filled(stopIds.length, '?').join(',');
+    final vars = <drift.Variable>[
+      for (final id in stopIds) drift.Variable.withString(id),
+    ];
+    var agencyCondition = '';
+    if (_activeRouteFilter == 'O') {
+      agencyCondition = "AND routes.agency_id NOT IN ('U','E')";
+    } else if (_activeRouteFilter != 'ALL') {
+      agencyCondition = 'AND routes.agency_id = ?';
+      vars.add(drift.Variable.withString(_activeRouteFilter));
+    }
+    final sql =
+        'SELECT stop_times.stop_id AS stop_id, GROUP_CONCAT(DISTINCT routes.short_name) AS names '
+        'FROM stop_times '
+        'JOIN trips ON trips.id = stop_times.trip_id '
+        'JOIN routes ON routes.id = trips.route_id '
+        'WHERE stop_times.stop_id IN ($placeholders) $agencyCondition '
+        'GROUP BY stop_times.stop_id';
+    final rows = await _db.customSelect(sql, variables: vars).get();
+    final map = <String, List<String>>{};
+    for (final row in rows) {
+      final stopId = row.read<String>('stop_id');
+      final names = row.read<String>('names').split(',')
+        ..sort(_compareRouteShortNames);
+      map[stopId] = names;
+    }
+    _stopRouteNames = map;
+  }
+
+  // Numeric-aware compare so line "2" sorts before "13" (plain string sort
+  // would put "13" first); falls back to lexical compare for non-numeric codes.
+  int _compareRouteShortNames(String a, String b) {
+    final numA = RegExp(r'^\d+').stringMatch(a);
+    final numB = RegExp(r'^\d+').stringMatch(b);
+    if (numA != null && numB != null) {
+      final cmp = int.parse(numA).compareTo(int.parse(numB));
+      if (cmp != 0) return cmp;
+      return a.compareTo(b);
+    }
+    if (numA != null) return -1;
+    if (numB != null) return 1;
+    return a.compareTo(b);
+  }
+
+  Future<void> _toggleStopRouteBadges() async {
+    _showStopRouteBadges = !_showStopRouteBadges;
+    if (mounted) setState(() {});
+    // Refresh whichever stop markers are currently visible so they pick up
+    // (or drop) the route-name badges immediately.
+    if (_showViewportStops) await _loadStopsInViewport();
+    if (_selectedVariantKeys.isNotEmpty) await _loadStopsForSelectedVariants();
   }
 
   Future<void> _toggleViewportStops() async {
@@ -960,24 +1106,24 @@ class _MapScreenFixedState extends State<MapScreenFixed> {
         result = await _db.customSelect(sql, variables: vars).get();
       }
 
+      if (_showStopRouteBadges) {
+        await _loadRouteNamesForStops(
+          result.map((row) => row.read<String>('id') as String).toList(),
+        );
+      }
+
       final markers = <Marker>[];
       for (final row in result) {
         final id = row.read<String>('id');
         final lat = row.read<double>('lat');
         final lon = row.read<double>('lon');
         markers.add(
-          Marker(
-            width: 40,
-            height: 40,
-            point: LatLng(lat, lon),
-            builder: (ctx) => GestureDetector(
-              onTap: () => _showStopOverview(id),
-              child: const Icon(
-                Icons.location_on,
-                color: Colors.blueAccent,
-                size: 28,
-              ),
-            ),
+          _buildStopMarker(
+            stopId: id,
+            lat: lat,
+            lon: lon,
+            pinColor: Colors.blueAccent,
+            onTap: () => _showStopOverview(id),
           ),
         );
       }
@@ -1004,12 +1150,11 @@ class _MapScreenFixedState extends State<MapScreenFixed> {
         vehicle.latitude != null &&
         vehicle.longitude != null) {
       final point = LatLng(vehicle.latitude!, vehicle.longitude!);
-      final targetZoom = math.max(_currentZoom, 15.0);
-      _mapController.move(point, targetZoom);
+      // Keep the user's current zoom — only pan to the vehicle, don't force a closer zoom.
+      _mapController.move(point, _currentZoom);
       if (mounted)
         setState(() {
           _currentCenter = point;
-          _currentZoom = targetZoom;
         });
       return true;
     }
@@ -1043,12 +1188,10 @@ class _MapScreenFixedState extends State<MapScreenFixed> {
           vehicle.latitude != null &&
           vehicle.longitude != null) {
         final point = LatLng(vehicle.latitude!, vehicle.longitude!);
-        final targetZoom = math.max(_currentZoom, 15.0);
-        _mapController.move(point, targetZoom);
+        _mapController.move(point, _currentZoom);
         if (mounted)
           setState(() {
             _currentCenter = point;
-            _currentZoom = targetZoom;
           });
         return true;
       }
@@ -1140,12 +1283,16 @@ class _MapScreenFixedState extends State<MapScreenFixed> {
 
     rows.sort((a, b) => _sortDepartureTime(a).compareTo(_sortDepartureTime(b)));
 
-    // Group by route shortName
-    final Map<String, List<_DepartureRow>> groups = {};
+    // Group by route shortName, then order the groups by line number instead of
+    // by first-departure time (insertion order) so they read naturally (4, 13, 27…).
+    final Map<String, List<_DepartureRow>> unorderedGroups = {};
     for (final r in rows) {
       final key = (r.route?.shortName ?? r.trip?.routeId ?? 'linea');
-      groups.putIfAbsent(key, () => []).add(r);
+      unorderedGroups.putIfAbsent(key, () => []).add(r);
     }
+    final groupKeys = unorderedGroups.keys.toList()
+      ..sort(_compareRouteShortName);
+    final groups = {for (final key in groupKeys) key: unorderedGroups[key]!};
 
     if (!mounted) return;
     showModalBottomSheet(
@@ -1282,9 +1429,9 @@ class _MapScreenFixedState extends State<MapScreenFixed> {
           builder: (ctx2, setModalState) {
             return DraggableScrollableSheet(
               expand: false,
-              initialChildSize: 0.85,
-              minChildSize: 0.45,
-              maxChildSize: 0.95,
+              initialChildSize: 0.6,
+              minChildSize: 0.35,
+              maxChildSize: 0.85,
               builder: (context, scrollController) {
                 return Column(
                   children: [
@@ -1297,9 +1444,20 @@ class _MapScreenFixedState extends State<MapScreenFixed> {
                         crossAxisAlignment: CrossAxisAlignment.start,
                         mainAxisSize: MainAxisSize.min,
                         children: [
-                          Text(
-                            'Seleziona linee / variante',
-                            style: Theme.of(context).textTheme.titleLarge,
+                          Row(
+                            children: [
+                              Expanded(
+                                child: Text(
+                                  'Seleziona linee / variante',
+                                  style: Theme.of(context).textTheme.titleLarge,
+                                ),
+                              ),
+                              IconButton(
+                                icon: const Icon(Icons.close),
+                                tooltip: 'Chiudi',
+                                onPressed: () => Navigator.of(context).pop(),
+                              ),
+                            ],
                           ),
                           const SizedBox(height: 8),
                           Wrap(
@@ -1832,73 +1990,20 @@ class _MapScreenFixedState extends State<MapScreenFixed> {
             if (routeId != null) await _selectVariantsForRoute(routeId);
             setState(() {});
 
-            // Try to find realtime vehicle for this trip, then move map to it.
-            GtfsRealtimeVehiclePosition? vehicle;
-            for (final v in _realtimeSnapshot.vehicles) {
-              if (v.tripId == tripId) {
-                vehicle = v;
-                break;
-              }
-            }
-            if (vehicle != null &&
-                vehicle.latitude != null &&
-                vehicle.longitude != null) {
-              final point = LatLng(vehicle.latitude!, vehicle.longitude!);
-              _highlightedTripPosition = point;
-              final targetZoom = math.max(_currentZoom, 15.0);
-              _mapController.move(point, targetZoom);
-              setState(() {
-                _currentCenter = point;
-                _currentZoom = targetZoom;
-              });
-              Navigator.of(context).pop();
-              return;
-            }
-
-            // Fallback: try to match via TripUpdate.vehicle descriptor
-            GtfsRealtimeVehiclePosition? found;
-            final tu = tripUpdateByTripId[tripId];
-            if (tu != null) {
-              if (tu.vehicleId != null) {
-                for (final v in _realtimeSnapshot.vehicles) {
-                  if (v.vehicleId != null && v.vehicleId == tu.vehicleId) {
-                    found = v;
-                    break;
-                  }
-                }
-              }
-              if (found == null && tu.vehicleLabel != null) {
-                for (final v in _realtimeSnapshot.vehicles) {
-                  if (v.vehicleLabel != null &&
-                      v.vehicleLabel == tu.vehicleLabel) {
-                    found = v;
-                    break;
-                  }
-                }
-              }
-            }
-            if (found != null &&
-                found.latitude != null &&
-                found.longitude != null) {
-              final point = LatLng(found.latitude!, found.longitude!);
-              _highlightedTripPosition = point;
-              final targetZoom = math.max(_currentZoom, 15.0);
-              _mapController.move(point, targetZoom);
-              setState(() {
-                _currentCenter = point;
-                _currentZoom = targetZoom;
-              });
-              Navigator.of(context).pop();
-              return;
-            }
-
-            ScaffoldMessenger.of(context).showSnackBar(
-              const SnackBar(
-                content: Text(
-                  'Posizione del mezzo non disponibile per questa corsa',
+            final moved = await _moveMapToVehicleForTrip(tripId);
+            if (moved) {
+              // center is already updated by _moveMapToVehicleForTrip
+              _highlightedTripPosition = _currentCenter;
+              if (mounted) Navigator.of(context).pop();
+            } else if (mounted) {
+              ScaffoldMessenger.of(context).showSnackBar(
+                const SnackBar(
+                  content: Text(
+                    'Posizione del mezzo non disponibile per questa corsa',
+                  ),
                 ),
-              ),
-            );
+              );
+            }
           },
         ),
       );
