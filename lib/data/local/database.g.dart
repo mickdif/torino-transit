@@ -346,7 +346,9 @@ class $RoutesTable extends Routes with TableInfo<$RoutesTable, Route> {
     type: DriftSqlType.string,
     requiredDuringInsert: false,
   );
-  static const VerificationMeta _agencyIdMeta = const VerificationMeta('agencyId');
+  static const VerificationMeta _agencyIdMeta = const VerificationMeta(
+    'agencyId',
+  );
   @override
   late final GeneratedColumn<String> agencyId = GeneratedColumn<String>(
     'agency_id',
@@ -355,7 +357,9 @@ class $RoutesTable extends Routes with TableInfo<$RoutesTable, Route> {
     type: DriftSqlType.string,
     requiredDuringInsert: false,
   );
-  static const VerificationMeta _routeTypeMeta = const VerificationMeta('routeType');
+  static const VerificationMeta _routeTypeMeta = const VerificationMeta(
+    'routeType',
+  );
   @override
   late final GeneratedColumn<int> routeType = GeneratedColumn<int>(
     'route_type',
@@ -365,7 +369,14 @@ class $RoutesTable extends Routes with TableInfo<$RoutesTable, Route> {
     requiredDuringInsert: false,
   );
   @override
-  List<GeneratedColumn> get $columns => [id, shortName, longName, color, agencyId, routeType];
+  List<GeneratedColumn> get $columns => [
+    id,
+    shortName,
+    longName,
+    color,
+    agencyId,
+    routeType,
+  ];
   @override
   String get aliasedName => _alias ?? actualTableName;
   @override
@@ -578,7 +589,8 @@ class Route extends DataClass implements Insertable<Route> {
   }
 
   @override
-  int get hashCode => Object.hash(id, shortName, longName, color, agencyId, routeType);
+  int get hashCode =>
+      Object.hash(id, shortName, longName, color, agencyId, routeType);
   @override
   bool operator ==(Object other) =>
       identical(this, other) ||
@@ -1058,8 +1070,25 @@ class $TripsTable extends Trips with TableInfo<$TripsTable, Trip> {
     type: DriftSqlType.string,
     requiredDuringInsert: false,
   );
+  static const VerificationMeta _headsignMeta = const VerificationMeta(
+    'headsign',
+  );
   @override
-  List<GeneratedColumn> get $columns => [id, routeId, serviceId, shapeId];
+  late final GeneratedColumn<String> headsign = GeneratedColumn<String>(
+    'headsign',
+    aliasedName,
+    true,
+    type: DriftSqlType.string,
+    requiredDuringInsert: false,
+  );
+  @override
+  List<GeneratedColumn> get $columns => [
+    id,
+    routeId,
+    serviceId,
+    shapeId,
+    headsign,
+  ];
   @override
   String get aliasedName => _alias ?? actualTableName;
   @override
@@ -1097,6 +1126,12 @@ class $TripsTable extends Trips with TableInfo<$TripsTable, Trip> {
         shapeId.isAcceptableOrUnknown(data['shape_id']!, _shapeIdMeta),
       );
     }
+    if (data.containsKey('headsign')) {
+      context.handle(
+        _headsignMeta,
+        headsign.isAcceptableOrUnknown(data['headsign']!, _headsignMeta),
+      );
+    }
     return context;
   }
 
@@ -1122,6 +1157,10 @@ class $TripsTable extends Trips with TableInfo<$TripsTable, Trip> {
         DriftSqlType.string,
         data['${effectivePrefix}shape_id'],
       ),
+      headsign: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}headsign'],
+      ),
     );
   }
 
@@ -1136,11 +1175,13 @@ class Trip extends DataClass implements Insertable<Trip> {
   final String routeId;
   final String? serviceId;
   final String? shapeId;
+  final String? headsign;
   const Trip({
     required this.id,
     required this.routeId,
     this.serviceId,
     this.shapeId,
+    this.headsign,
   });
   @override
   Map<String, Expression> toColumns(bool nullToAbsent) {
@@ -1152,6 +1193,9 @@ class Trip extends DataClass implements Insertable<Trip> {
     }
     if (!nullToAbsent || shapeId != null) {
       map['shape_id'] = Variable<String>(shapeId);
+    }
+    if (!nullToAbsent || headsign != null) {
+      map['headsign'] = Variable<String>(headsign);
     }
     return map;
   }
@@ -1166,6 +1210,9 @@ class Trip extends DataClass implements Insertable<Trip> {
       shapeId: shapeId == null && nullToAbsent
           ? const Value.absent()
           : Value(shapeId),
+      headsign: headsign == null && nullToAbsent
+          ? const Value.absent()
+          : Value(headsign),
     );
   }
 
@@ -1179,6 +1226,7 @@ class Trip extends DataClass implements Insertable<Trip> {
       routeId: serializer.fromJson<String>(json['routeId']),
       serviceId: serializer.fromJson<String?>(json['serviceId']),
       shapeId: serializer.fromJson<String?>(json['shapeId']),
+      headsign: serializer.fromJson<String?>(json['headsign']),
     );
   }
   @override
@@ -1189,6 +1237,7 @@ class Trip extends DataClass implements Insertable<Trip> {
       'routeId': serializer.toJson<String>(routeId),
       'serviceId': serializer.toJson<String?>(serviceId),
       'shapeId': serializer.toJson<String?>(shapeId),
+      'headsign': serializer.toJson<String?>(headsign),
     };
   }
 
@@ -1197,11 +1246,13 @@ class Trip extends DataClass implements Insertable<Trip> {
     String? routeId,
     Value<String?> serviceId = const Value.absent(),
     Value<String?> shapeId = const Value.absent(),
+    Value<String?> headsign = const Value.absent(),
   }) => Trip(
     id: id ?? this.id,
     routeId: routeId ?? this.routeId,
     serviceId: serviceId.present ? serviceId.value : this.serviceId,
     shapeId: shapeId.present ? shapeId.value : this.shapeId,
+    headsign: headsign.present ? headsign.value : this.headsign,
   );
   Trip copyWithCompanion(TripsCompanion data) {
     return Trip(
@@ -1209,6 +1260,7 @@ class Trip extends DataClass implements Insertable<Trip> {
       routeId: data.routeId.present ? data.routeId.value : this.routeId,
       serviceId: data.serviceId.present ? data.serviceId.value : this.serviceId,
       shapeId: data.shapeId.present ? data.shapeId.value : this.shapeId,
+      headsign: data.headsign.present ? data.headsign.value : this.headsign,
     );
   }
 
@@ -1218,13 +1270,14 @@ class Trip extends DataClass implements Insertable<Trip> {
           ..write('id: $id, ')
           ..write('routeId: $routeId, ')
           ..write('serviceId: $serviceId, ')
-          ..write('shapeId: $shapeId')
+          ..write('shapeId: $shapeId, ')
+          ..write('headsign: $headsign')
           ..write(')'))
         .toString();
   }
 
   @override
-  int get hashCode => Object.hash(id, routeId, serviceId, shapeId);
+  int get hashCode => Object.hash(id, routeId, serviceId, shapeId, headsign);
   @override
   bool operator ==(Object other) =>
       identical(this, other) ||
@@ -1232,7 +1285,8 @@ class Trip extends DataClass implements Insertable<Trip> {
           other.id == this.id &&
           other.routeId == this.routeId &&
           other.serviceId == this.serviceId &&
-          other.shapeId == this.shapeId);
+          other.shapeId == this.shapeId &&
+          other.headsign == this.headsign);
 }
 
 class TripsCompanion extends UpdateCompanion<Trip> {
@@ -1240,12 +1294,14 @@ class TripsCompanion extends UpdateCompanion<Trip> {
   final Value<String> routeId;
   final Value<String?> serviceId;
   final Value<String?> shapeId;
+  final Value<String?> headsign;
   final Value<int> rowid;
   const TripsCompanion({
     this.id = const Value.absent(),
     this.routeId = const Value.absent(),
     this.serviceId = const Value.absent(),
     this.shapeId = const Value.absent(),
+    this.headsign = const Value.absent(),
     this.rowid = const Value.absent(),
   });
   TripsCompanion.insert({
@@ -1253,6 +1309,7 @@ class TripsCompanion extends UpdateCompanion<Trip> {
     required String routeId,
     this.serviceId = const Value.absent(),
     this.shapeId = const Value.absent(),
+    this.headsign = const Value.absent(),
     this.rowid = const Value.absent(),
   }) : id = Value(id),
        routeId = Value(routeId);
@@ -1261,6 +1318,7 @@ class TripsCompanion extends UpdateCompanion<Trip> {
     Expression<String>? routeId,
     Expression<String>? serviceId,
     Expression<String>? shapeId,
+    Expression<String>? headsign,
     Expression<int>? rowid,
   }) {
     return RawValuesInsertable({
@@ -1268,6 +1326,7 @@ class TripsCompanion extends UpdateCompanion<Trip> {
       if (routeId != null) 'route_id': routeId,
       if (serviceId != null) 'service_id': serviceId,
       if (shapeId != null) 'shape_id': shapeId,
+      if (headsign != null) 'headsign': headsign,
       if (rowid != null) 'rowid': rowid,
     });
   }
@@ -1277,6 +1336,7 @@ class TripsCompanion extends UpdateCompanion<Trip> {
     Value<String>? routeId,
     Value<String?>? serviceId,
     Value<String?>? shapeId,
+    Value<String?>? headsign,
     Value<int>? rowid,
   }) {
     return TripsCompanion(
@@ -1284,6 +1344,7 @@ class TripsCompanion extends UpdateCompanion<Trip> {
       routeId: routeId ?? this.routeId,
       serviceId: serviceId ?? this.serviceId,
       shapeId: shapeId ?? this.shapeId,
+      headsign: headsign ?? this.headsign,
       rowid: rowid ?? this.rowid,
     );
   }
@@ -1303,6 +1364,9 @@ class TripsCompanion extends UpdateCompanion<Trip> {
     if (shapeId.present) {
       map['shape_id'] = Variable<String>(shapeId.value);
     }
+    if (headsign.present) {
+      map['headsign'] = Variable<String>(headsign.value);
+    }
     if (rowid.present) {
       map['rowid'] = Variable<int>(rowid.value);
     }
@@ -1316,6 +1380,7 @@ class TripsCompanion extends UpdateCompanion<Trip> {
           ..write('routeId: $routeId, ')
           ..write('serviceId: $serviceId, ')
           ..write('shapeId: $shapeId, ')
+          ..write('headsign: $headsign, ')
           ..write('rowid: $rowid')
           ..write(')'))
         .toString();
@@ -1945,6 +2010,16 @@ class $$RoutesTableFilterComposer
     column: $table.color,
     builder: (column) => ColumnFilters(column),
   );
+
+  ColumnFilters<String> get agencyId => $composableBuilder(
+    column: $table.agencyId,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<int> get routeType => $composableBuilder(
+    column: $table.routeType,
+    builder: (column) => ColumnFilters(column),
+  );
 }
 
 class $$RoutesTableOrderingComposer
@@ -1975,6 +2050,16 @@ class $$RoutesTableOrderingComposer
     column: $table.color,
     builder: (column) => ColumnOrderings(column),
   );
+
+  ColumnOrderings<String> get agencyId => $composableBuilder(
+    column: $table.agencyId,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<int> get routeType => $composableBuilder(
+    column: $table.routeType,
+    builder: (column) => ColumnOrderings(column),
+  );
 }
 
 class $$RoutesTableAnnotationComposer
@@ -1997,6 +2082,12 @@ class $$RoutesTableAnnotationComposer
 
   GeneratedColumn<String> get color =>
       $composableBuilder(column: $table.color, builder: (column) => column);
+
+  GeneratedColumn<String> get agencyId =>
+      $composableBuilder(column: $table.agencyId, builder: (column) => column);
+
+  GeneratedColumn<int> get routeType =>
+      $composableBuilder(column: $table.routeType, builder: (column) => column);
 }
 
 class $$RoutesTableTableManager
@@ -2270,6 +2361,7 @@ typedef $$TripsTableCreateCompanionBuilder =
       required String routeId,
       Value<String?> serviceId,
       Value<String?> shapeId,
+      Value<String?> headsign,
       Value<int> rowid,
     });
 typedef $$TripsTableUpdateCompanionBuilder =
@@ -2278,6 +2370,7 @@ typedef $$TripsTableUpdateCompanionBuilder =
       Value<String> routeId,
       Value<String?> serviceId,
       Value<String?> shapeId,
+      Value<String?> headsign,
       Value<int> rowid,
     });
 
@@ -2306,6 +2399,11 @@ class $$TripsTableFilterComposer extends Composer<_$AppDatabase, $TripsTable> {
 
   ColumnFilters<String> get shapeId => $composableBuilder(
     column: $table.shapeId,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get headsign => $composableBuilder(
+    column: $table.headsign,
     builder: (column) => ColumnFilters(column),
   );
 }
@@ -2338,6 +2436,11 @@ class $$TripsTableOrderingComposer
     column: $table.shapeId,
     builder: (column) => ColumnOrderings(column),
   );
+
+  ColumnOrderings<String> get headsign => $composableBuilder(
+    column: $table.headsign,
+    builder: (column) => ColumnOrderings(column),
+  );
 }
 
 class $$TripsTableAnnotationComposer
@@ -2360,6 +2463,9 @@ class $$TripsTableAnnotationComposer
 
   GeneratedColumn<String> get shapeId =>
       $composableBuilder(column: $table.shapeId, builder: (column) => column);
+
+  GeneratedColumn<String> get headsign =>
+      $composableBuilder(column: $table.headsign, builder: (column) => column);
 }
 
 class $$TripsTableTableManager
@@ -2394,12 +2500,14 @@ class $$TripsTableTableManager
                 Value<String> routeId = const Value.absent(),
                 Value<String?> serviceId = const Value.absent(),
                 Value<String?> shapeId = const Value.absent(),
+                Value<String?> headsign = const Value.absent(),
                 Value<int> rowid = const Value.absent(),
               }) => TripsCompanion(
                 id: id,
                 routeId: routeId,
                 serviceId: serviceId,
                 shapeId: shapeId,
+                headsign: headsign,
                 rowid: rowid,
               ),
           createCompanionCallback:
@@ -2408,12 +2516,14 @@ class $$TripsTableTableManager
                 required String routeId,
                 Value<String?> serviceId = const Value.absent(),
                 Value<String?> shapeId = const Value.absent(),
+                Value<String?> headsign = const Value.absent(),
                 Value<int> rowid = const Value.absent(),
               }) => TripsCompanion.insert(
                 id: id,
                 routeId: routeId,
                 serviceId: serviceId,
                 shapeId: shapeId,
+                headsign: headsign,
                 rowid: rowid,
               ),
           withReferenceMapper: (p0) => p0

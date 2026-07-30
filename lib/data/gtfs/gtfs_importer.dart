@@ -140,6 +140,9 @@ class GtfsImporter {
         final routeId = row[0].toString();
         final serviceId = row.length > 1 ? row[1].toString() : null;
         final tripId = row.length > 2 ? row[2].toString() : null;
+        final headsign = row.length > 3 && row[3].toString().trim().isNotEmpty
+            ? row[3].toString().trim()
+            : null;
         final shapeId = row.length > 7 ? row[7].toString() : null;
         if (tripId != null) {
           companions.add(TripsCompanion.insert(
@@ -147,6 +150,7 @@ class GtfsImporter {
             routeId: routeId,
             serviceId: Value(serviceId),
             shapeId: Value(shapeId),
+            headsign: Value(headsign),
           ));
         }
       } catch (e) {

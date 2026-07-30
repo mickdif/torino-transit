@@ -44,6 +44,9 @@ class Trips extends Table {
   TextColumn get routeId => text()();
   TextColumn get serviceId => text().nullable()();
   TextColumn get shapeId => text().nullable()();
+  // trip_headsign: destination text shown on the vehicle, more specific than
+  // the route's long_name (e.g. "MARONCELLI" vs the full route description).
+  TextColumn get headsign => text().nullable()();
 
   @override
   Set<Column> get primaryKey => {id};
@@ -64,9 +67,9 @@ class StopTimes extends Table {
 class AppDatabase extends _$AppDatabase {
   AppDatabase() : super(_openConnection());
 
-  // Increment schemaVersion because we've added new tables
+  // Increment schemaVersion because we've added new tables/columns
   @override
-  int get schemaVersion => 4;
+  int get schemaVersion => 5;
 
   @override
   MigrationStrategy get migration => MigrationStrategy(
@@ -78,6 +81,9 @@ class AppDatabase extends _$AppDatabase {
         onUpgrade: (m, from, to) async {
           if (from < to) {
             await m.createAll();
+          }
+          if (from < 5) {
+            await m.addColumn(trips, trips.headsign);
           }
         },
       );

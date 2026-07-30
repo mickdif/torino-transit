@@ -7,6 +7,7 @@ import 'package:latlong2/latlong.dart';
 import 'package:torino_transit/data/local/database.dart';
 import 'package:torino_transit/data/gtfs/gtfs_importer.dart';
 import 'package:torino_transit/data/gtfs/gtfs_service_calendar.dart';
+import 'package:torino_transit/data/gtfs/gtfs_agency.dart';
 import 'package:torino_transit/data/realtime/gtfs_realtime.dart';
 import 'package:drift/drift.dart' as drift;
 
@@ -72,12 +73,10 @@ class _MapScreenFixedState extends State<MapScreenFixed> {
   // Available routes from DB (kept as dynamic to avoid name clashes with Flutter's Route type)
   List _routes = [];
   List<RouteGroup> _routeGroups = [];
-  // Routes split by agency_id semantics: 'U' = urbano, 'E' = extraurbano
-  // Each entry is a map { 'route': <db row>, 'isTram': bool }
-  List<Map<String, dynamic>> _urbanRoutes = [];
-  List<Map<String, dynamic>> _extraUrbanRoutes = [];
-  // Routes with agency_id different from 'U' or 'E'
-  List<Map<String, dynamic>> _otherRoutes = [];
+  // agency_id -> agency_name, loaded from assets/gtfs/agency.txt. Drives the
+  // route filter dropdown so it reflects the feed's actual agencies instead
+  // of a hardcoded U/E/"other" split.
+  Map<String, String> _agencyNames = {};
 
   // Variants: routeId -> list of variants (service/shape combinations)
   final Map<String, List<RouteVariant>> _routeVariants = {};
@@ -424,24 +423,12 @@ class _MapScreenFixedState extends State<MapScreenFixed> {
   Future<void> _loadRouteData() async {
     final routes = await _db.select(_db.routes).get();
     _routes = routes;
-    // Build urban / extraurban lists based on agency_id convention
-    _urbanRoutes = [];
-    _extraUrbanRoutes = [];
-    _otherRoutes = [];
-    for (final r in routes) {
-      final agencyId = (r.agencyId ?? '').toString();
-      final entry = {'route': r, 'isTram': _routeIsTram(r)};
-      if (agencyId == 'U') {
-        _urbanRoutes.add(entry);
-      } else if (agencyId == 'E') {
-        _extraUrbanRoutes.add(entry);
-      } else {
-        _otherRoutes.add(entry);
-      }
-    }
     _routeGroups = _buildRouteGroups(routes);
 
     _serviceCalendar ??= await GtfsServiceCalendar.loadFromAssets();
+    if (_agencyNames.isEmpty) {
+      _agencyNames = await loadGtfsAgencyNames();
+    }
 
     // Build variants (service/shape combinations) for each route
     await _buildRouteVariants();
@@ -635,6 +622,22 @@ class _MapScreenFixedState extends State<MapScreenFixed> {
     if (na != null && nb == null) return -1;
     if (na == null && nb != null) return 1;
     return a.compareTo(b);
+  }
+
+  // Agency ids for the route filter dropdown: 'U'/'E' first since they're the
+  // primary/default filters, then any others (e.g. 'F', 'T') alphabetically by name.
+  List<String> _orderedAgencyIds() {
+    final ids = _agencyNames.keys.toList();
+    const priority = {'U': 0, 'E': 1};
+    ids.sort((a, b) {
+      final pa = priority[a];
+      final pb = priority[b];
+      if (pa != null || pb != null) {
+        return (pa ?? 2).compareTo(pb ?? 2);
+      }
+      return (_agencyNames[a] ?? a).compareTo(_agencyNames[b] ?? b);
+    });
+    return ids;
   }
 
   Future<void> _loadVariantShape(RouteVariant v) async {
@@ -974,9 +977,7 @@ class _MapScreenFixedState extends State<MapScreenFixed> {
       for (final id in stopIds) drift.Variable.withString(id),
     ];
     var agencyCondition = '';
-    if (_activeRouteFilter == 'O') {
-      agencyCondition = "AND routes.agency_id NOT IN ('U','E')";
-    } else if (_activeRouteFilter != 'ALL') {
+    if (_activeRouteFilter != 'ALL') {
       agencyCondition = 'AND routes.agency_id = ?';
       vars.add(drift.Variable.withString(_activeRouteFilter));
     }
@@ -1085,22 +1086,16 @@ class _MapScreenFixedState extends State<MapScreenFixed> {
             .get();
       } else {
         // Build a query that restricts stops to those referenced by trips/routes
-        // whose routes.agency_id matches the active filter. For 'O' (Altre) we
-        // accept agency_id NOT IN ('U','E').
-        String subcondition;
+        // whose routes.agency_id matches the active filter.
         List<drift.Variable> vars = [
           drift.Variable.withReal(minLat),
           drift.Variable.withReal(maxLat),
           drift.Variable.withReal(minLon),
           drift.Variable.withReal(maxLon),
         ];
-        if (_activeRouteFilter == 'O') {
-          subcondition = "routes.agency_id NOT IN ('U','E')";
-        } else {
-          subcondition = 'routes.agency_id = ?';
-          // Use withString for textual variables (withText isn't available on this Drift version).
-          vars.add(drift.Variable.withString(_activeRouteFilter));
-        }
+        const subcondition = 'routes.agency_id = ?';
+        // Use withString for textual variables (withText isn't available on this Drift version).
+        vars.add(drift.Variable.withString(_activeRouteFilter));
         final sql =
             'SELECT id, name, lat, lon FROM stops WHERE lat BETWEEN ? AND ? AND lon BETWEEN ? AND ? AND id IN (SELECT DISTINCT stop_times.stop_id FROM stop_times JOIN trips ON trips.id = stop_times.trip_id JOIN routes ON routes.id = trips.route_id WHERE $subcondition)';
         result = await _db.customSelect(sql, variables: vars).get();
@@ -1334,7 +1329,7 @@ class _MapScreenFixedState extends State<MapScreenFixed> {
                         ),
                         subtitle: isPast
                             ? const Text('Corsa passata')
-                            : Text(row.route?.longName ?? ''),
+                            : Text(_departureDirectionLabel(row)),
                         onTap: () async {
                           final tripId = row.stopTime.tripId;
                           final routeId =
@@ -1417,6 +1412,15 @@ class _MapScreenFixedState extends State<MapScreenFixed> {
     return serviceId!;
   }
 
+  // Prefer the trip's headsign (destination shown on the vehicle, e.g. "MARONCELLI")
+  // over the route's long_name, which describes the whole line rather than this
+  // specific direction/run.
+  String _departureDirectionLabel(_DepartureRow row) {
+    final headsign = (row.trip?.headsign as String?)?.trim();
+    if (headsign != null && headsign.isNotEmpty) return headsign;
+    return (row.route?.longName as String?) ?? '';
+  }
+
   Future<void> _openRouteSelector() async {
     if (!mounted) return;
     _routeSearchQuery = '';
@@ -1465,26 +1469,21 @@ class _MapScreenFixedState extends State<MapScreenFixed> {
                             runSpacing: 4,
                             crossAxisAlignment: WrapCrossAlignment.center,
                             children: [
-                              // Filter dropdown to show only urbano/extraurbano/altre/tutte in the selector
+                              // Filter dropdown built from assets/gtfs/agency.txt so it
+                              // reflects the feed's real agencies (urbano/extraurbano/
+                              // ferroviario/turistici) instead of a hardcoded split.
                               DropdownButton<String>(
                                 value: _activeRouteFilter,
-                                items: const [
-                                  DropdownMenuItem(
+                                items: [
+                                  const DropdownMenuItem(
                                     value: 'ALL',
                                     child: Text('Tutte'),
                                   ),
-                                  DropdownMenuItem(
-                                    value: 'U',
-                                    child: Text('Urbane'),
-                                  ),
-                                  DropdownMenuItem(
-                                    value: 'E',
-                                    child: Text('Extraurbane'),
-                                  ),
-                                  DropdownMenuItem(
-                                    value: 'O',
-                                    child: Text('Altre'),
-                                  ),
+                                  for (final id in _orderedAgencyIds())
+                                    DropdownMenuItem(
+                                      value: id,
+                                      child: Text(_agencyNames[id] ?? id),
+                                    ),
                                 ],
                                 onChanged: (v) {
                                   if (v == null) return;
@@ -1516,10 +1515,7 @@ class _MapScreenFixedState extends State<MapScreenFixed> {
                                         .toString();
                                     final matchFilter =
                                         (_activeRouteFilter == 'ALL') ||
-                                        (_activeRouteFilter == 'O'
-                                            ? (agencyId != 'U' &&
-                                                  agencyId != 'E')
-                                            : (agencyId == _activeRouteFilter));
+                                        (agencyId == _activeRouteFilter);
                                     if (!matchFilter) continue;
                                     if (!_showAllVariants && !v.activeToday)
                                       continue;
@@ -1594,15 +1590,9 @@ class _MapScreenFixedState extends State<MapScreenFixed> {
                               for (final r in groupRoutes) {
                                 // Apply active route filter: skip routes whose agency_id doesn't match
                                 final agencyId = (r.agencyId ?? '').toString();
-                                if (_activeRouteFilter != 'ALL') {
-                                  if (_activeRouteFilter == 'O') {
-                                    // 'Altre' = not U and not E
-                                    if (agencyId == 'U' || agencyId == 'E')
-                                      continue;
-                                  } else {
-                                    if (agencyId != _activeRouteFilter)
-                                      continue;
-                                  }
+                                if (_activeRouteFilter != 'ALL' &&
+                                    agencyId != _activeRouteFilter) {
+                                  continue;
                                 }
                                 final routeId = r.id as String;
                                 final variants = (_routeVariants[routeId] ?? [])
@@ -1969,7 +1959,7 @@ class _MapScreenFixedState extends State<MapScreenFixed> {
           ),
           subtitle: isPast
               ? const Text('Corsa passata')
-              : Text(row.route?.longName ?? ''),
+              : Text(_departureDirectionLabel(row)),
           onTap: () async {
             // Highlight the tapped trip and select its route variants so the polyline/stops are shown.
             final tripId = row.stopTime.tripId;
