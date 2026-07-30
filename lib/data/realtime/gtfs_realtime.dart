@@ -67,6 +67,8 @@ GtfsRealtimeSnapshot parseGtfsRealtimeSnapshot(Uint8List decoded) {
           timestamp: tripUpdate.hasTimestamp()
               ? DateTime.fromMillisecondsSinceEpoch(tripUpdate.timestamp.toInt() * 1000, isUtc: true).toLocal()
               : null,
+          vehicleId: tripUpdate.hasVehicle() && tripUpdate.vehicle.hasId() ? tripUpdate.vehicle.id : null,
+          vehicleLabel: tripUpdate.hasVehicle() && tripUpdate.vehicle.hasLabel() ? tripUpdate.vehicle.label : null,
           stopTimeUpdates: tripUpdate.stopTimeUpdate
               .map(
                 (u) => GtfsRealtimeStopTimeUpdate(
@@ -131,6 +133,8 @@ class GtfsRealtimeTripUpdate {
   final String? routeId;
   final String? serviceDate;
   final DateTime? timestamp;
+  final String? vehicleId;
+  final String? vehicleLabel;
   final List<GtfsRealtimeStopTimeUpdate> stopTimeUpdates;
 
   const GtfsRealtimeTripUpdate({
@@ -139,6 +143,8 @@ class GtfsRealtimeTripUpdate {
     required this.routeId,
     required this.serviceDate,
     required this.timestamp,
+    this.vehicleId,
+    this.vehicleLabel,
     required this.stopTimeUpdates,
   });
 }
@@ -163,13 +169,16 @@ class GtfsRealtimeStopTimeUpdate {
 
 class GtfsRealtimeService {
   static final Uri defaultFeedUri = Uri.parse('https://percorsieorari.gtt.to.it/das_gtfsrt/vehicle_position.aspx');
+  static final Uri defaultTripUpdateUri = Uri.parse('https://percorsieorari.gtt.to.it/das_gtfsrt/trip_update.aspx');
 
   final Uri feedUri;
+  final Uri tripUpdateFeedUri;
   final Duration timeout;
   final HttpClient _client;
 
-  GtfsRealtimeService({Uri? feedUri, this.timeout = const Duration(seconds: 20), HttpClient? client})
+  GtfsRealtimeService({Uri? feedUri, Uri? tripUpdateUri, this.timeout = const Duration(seconds: 20), HttpClient? client})
       : feedUri = feedUri ?? defaultFeedUri,
+        tripUpdateFeedUri = tripUpdateUri ?? defaultTripUpdateUri,
         _client = client ?? HttpClient();
 
   Future<GtfsRealtimeSnapshot> fetchSnapshot() async {
@@ -188,6 +197,48 @@ class GtfsRealtimeService {
     final raw = builder.takeBytes();
     final decoded = _maybeDecompress(raw);
     return parseGtfsRealtimeSnapshot(Uint8List.fromList(decoded));
+  }
+
+  /// Fetch trip updates from the dedicated TripUpdate endpoint.
+  Future<GtfsRealtimeSnapshot> fetchTripUpdatesSnapshot() async {
+    final request = await _client.getUrl(tripUpdateFeedUri);
+    request.headers.set(HttpHeaders.acceptHeader, 'application/octet-stream');
+    request.headers.set(HttpHeaders.userAgentHeader, 'TorinoTransit/1.0');
+    final response = await request.close().timeout(timeout);
+    if (response.statusCode != HttpStatus.ok) {
+      throw HttpException('GTFS-RT HTTP ${response.statusCode}', uri: tripUpdateFeedUri);
+    }
+
+    final builder = BytesBuilder(copy: false);
+    await for (final chunk in response) {
+      builder.add(chunk);
+    }
+    final raw = builder.takeBytes();
+    final decoded = _maybeDecompress(raw);
+    return parseGtfsRealtimeSnapshot(Uint8List.fromList(decoded));
+  }
+
+  /// Fetch both feeds and merge vehicles and trip updates. If one of the feeds fails,
+  /// returns the data from the other when possible.
+  Future<GtfsRealtimeSnapshot> fetchCombinedSnapshot() async {
+    GtfsRealtimeSnapshot vehiclesSnap = GtfsRealtimeSnapshot.empty;
+    GtfsRealtimeSnapshot tripUpdatesSnap = GtfsRealtimeSnapshot.empty;
+    try {
+      vehiclesSnap = await fetchSnapshot();
+    } catch (e) {
+      // ignore and try trip updates
+      stderr.writeln('Failed fetching vehicle feed: $e');
+    }
+    try {
+      tripUpdatesSnap = await fetchTripUpdatesSnapshot();
+    } catch (e) {
+      stderr.writeln('Failed fetching trip update feed: $e');
+    }
+
+    final timestamp = tripUpdatesSnap.feedTimestamp ?? vehiclesSnap.feedTimestamp;
+    final vehicles = vehiclesSnap.vehicles;
+    final tripUpdates = tripUpdatesSnap.tripUpdates;
+    return GtfsRealtimeSnapshot(feedTimestamp: timestamp, vehicles: vehicles, tripUpdates: tripUpdates);
   }
 
   void close() {
