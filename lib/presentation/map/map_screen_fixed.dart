@@ -108,6 +108,7 @@ class _MapScreenFixedState extends State<MapScreenFixed> {
   // Allowed values: 'ALL', 'U', 'E', or any other agency id present in the DB.
   String _activeRouteFilter = 'U';
   bool _showAllVariants = false;
+  String _routeSearchQuery = '';
 
   final GtfsRealtimeService _realtimeService = GtfsRealtimeService();
   Timer? _realtimeTimer;
@@ -722,14 +723,13 @@ class _MapScreenFixedState extends State<MapScreenFixed> {
       if (lat == null || lon == null) continue;
 
       final route = _routeById(routeId);
-      final color = _parseColor(route?.color as String?, markers.length);
+      final color = _routeIsTram(route) ? Colors.green : Colors.blue;
       final label =
           (route?.shortName ??
                   vehicle.vehicleLabel ??
                   vehicle.vehicleId ??
                   routeId)
               .toString();
-      final angle = ((vehicle.bearing ?? 0.0) * math.pi) / 180.0;
 
       markers.add(
         Marker(
@@ -742,10 +742,7 @@ class _MapScreenFixedState extends State<MapScreenFixed> {
               onTap: () {
                 // TODO: optional vehicle detail sheet.
               },
-              child: Transform.rotate(
-                angle: angle,
-                child: Icon(Icons.directions_bus, color: color, size: 34),
-              ),
+              child: Icon(Icons.directions_bus, color: color, size: 34),
             ),
           ),
         ),
@@ -1275,6 +1272,7 @@ class _MapScreenFixedState extends State<MapScreenFixed> {
 
   Future<void> _openRouteSelector() async {
     if (!mounted) return;
+    _routeSearchQuery = '';
     await showModalBottomSheet(
       context: context,
       isScrollControlled: true,
@@ -1396,173 +1394,205 @@ class _MapScreenFixedState extends State<MapScreenFixed> {
                               ),
                             ],
                           ),
+                          const SizedBox(height: 8),
+                          TextField(
+                            decoration: const InputDecoration(
+                              prefixIcon: Icon(Icons.search),
+                              labelText: 'Cerca linea',
+                              isDense: true,
+                              border: OutlineInputBorder(),
+                            ),
+                            onChanged: (v) {
+                              _routeSearchQuery = v.trim().toLowerCase();
+                              setModalState(() {});
+                            },
+                          ),
                         ],
                       ),
                     ),
                     const Divider(height: 1),
                     Expanded(
-                      child: ListView.builder(
-                        controller: scrollController,
-                        itemCount: _routeGroups.length,
-                        itemBuilder: (context, index) {
-                          final group = _routeGroups[index];
-                          final groupRoutes = group.routes;
-                          final groupKey = group.shortName;
+                      child: Builder(
+                        builder: (context) {
+                          final visibleGroups = _routeSearchQuery.isEmpty
+                              ? _routeGroups
+                              : _routeGroups.where((g) {
+                                  final short = g.shortName.toLowerCase();
+                                  final long = (g.longName ?? '').toLowerCase();
+                                  return short.contains(_routeSearchQuery) ||
+                                      long.contains(_routeSearchQuery);
+                                }).toList();
+                          return ListView.builder(
+                            controller: scrollController,
+                            itemCount: visibleGroups.length,
+                            itemBuilder: (context, index) {
+                              final group = visibleGroups[index];
+                              final groupRoutes = group.routes;
+                              final groupKey = group.shortName;
 
-                          // Aggregate variants across all routeIds that share the same shortName
-                          final Map<String, Map<String, dynamic>> aggregated =
-                              {};
-                          for (final r in groupRoutes) {
-                            // Apply active route filter: skip routes whose agency_id doesn't match
-                            final agencyId = (r.agencyId ?? '').toString();
-                            if (_activeRouteFilter != 'ALL') {
-                              if (_activeRouteFilter == 'O') {
-                                // 'Altre' = not U and not E
-                                if (agencyId == 'U' || agencyId == 'E')
-                                  continue;
-                              } else {
-                                if (agencyId != _activeRouteFilter) continue;
-                              }
-                            }
-                            final routeId = r.id as String;
-                            final variants = (_routeVariants[routeId] ?? [])
-                                .where(
-                                  (v) => _showAllVariants || v.activeToday,
-                                );
-                            for (final v in variants) {
-                              final agKey =
-                                  '${v.serviceId ?? ''}|${v.shapeId ?? ''}|${v.label}';
-                              final entry = aggregated.putIfAbsent(
-                                agKey,
-                                () => {
-                                  'label': v.label,
-                                  'routeIds': <String>{},
-                                  'variantKeys': <String>{},
-                                  'activeToday': false,
-                                  'shapeId': v.shapeId,
-                                  'serviceId': v.serviceId,
-                                },
-                              );
-                              (entry['routeIds'] as Set<String>).add(routeId);
-                              (entry['variantKeys'] as Set<String>).add(v.key);
-                              entry['activeToday'] =
-                                  (entry['activeToday'] as bool) ||
-                                  v.activeToday;
-                            }
-                          }
-
-                          final agList = aggregated.entries
-                              .map((e) => e.value)
-                              .toList();
-                          if (agList.isEmpty) {
-                            return const SizedBox.shrink();
-                          }
-                          return ExpansionTile(
-                            title: Text(
-                              group.longName != null
-                                  ? '${group.shortName} - ${group.longName}'
-                                  : group.shortName,
-                            ),
-                            subtitle: _showAllVariants
-                                ? null
-                                : const Text('Solo varianti attive oggi'),
-                            children: agList.map((entry) {
-                              final label = entry['label'] as String;
-                              final variantKeys =
-                                  (entry['variantKeys'] as Set<String>)
-                                      .toList();
-                              final routeIds =
-                                  (entry['routeIds'] as Set<String>).toList();
-                              final isSelected = variantKeys.any(
-                                (k) => _selectedVariantKeys.contains(k),
-                              );
-
-                              // choose a color based on the first route in the aggregated set
-                              Color color;
-                              dynamic route;
-                              if (routeIds.isNotEmpty) {
-                                route = _routes.firstWhere(
-                                  (r) => r.id == routeIds.first,
-                                );
-                              }
-                              color = _parseColor(
-                                route?.color as String?,
-                                index,
-                              );
-                              final bool isTram = route != null
-                                  ? _routeIsTram(route)
-                                  : false;
-
-                              return CheckboxListTile(
-                                value: isSelected,
-                                onChanged: (val) async {
-                                  if (val == true) {
-                                    // add all underlying variant keys
-                                    for (final k in variantKeys) {
-                                      _selectedVariantKeys.add(k);
-                                      final v = _variantsByKey[k];
-                                      if (v != null) await _loadVariantShape(v);
-                                    }
+                              // Aggregate variants across all routeIds that share the same shortName
+                              final Map<String, Map<String, dynamic>>
+                              aggregated = {};
+                              for (final r in groupRoutes) {
+                                // Apply active route filter: skip routes whose agency_id doesn't match
+                                final agencyId = (r.agencyId ?? '').toString();
+                                if (_activeRouteFilter != 'ALL') {
+                                  if (_activeRouteFilter == 'O') {
+                                    // 'Altre' = not U and not E
+                                    if (agencyId == 'U' || agencyId == 'E')
+                                      continue;
                                   } else {
-                                    for (final k in variantKeys) {
-                                      _selectedVariantKeys.remove(k);
-                                      _variantPointsMap.remove(k);
-                                      _variantColors.remove(k);
-                                    }
-                                    setState(() {});
+                                    if (agencyId != _activeRouteFilter)
+                                      continue;
                                   }
-                                  await _loadStopsForSelectedVariants();
-                                  _refreshRealtimeSnapshot();
-                                  setModalState(() {});
-                                },
-                                title: Text(label),
-                                subtitle: Text(
-                                  entry['activeToday'] as bool
-                                      ? 'attiva oggi'
-                                      : 'non attiva oggi',
+                                }
+                                final routeId = r.id as String;
+                                final variants = (_routeVariants[routeId] ?? [])
+                                    .where(
+                                      (v) => _showAllVariants || v.activeToday,
+                                    );
+                                for (final v in variants) {
+                                  final agKey =
+                                      '${v.serviceId ?? ''}|${v.shapeId ?? ''}|${v.label}';
+                                  final entry = aggregated.putIfAbsent(
+                                    agKey,
+                                    () => {
+                                      'label': v.label,
+                                      'routeIds': <String>{},
+                                      'variantKeys': <String>{},
+                                      'activeToday': false,
+                                      'shapeId': v.shapeId,
+                                      'serviceId': v.serviceId,
+                                    },
+                                  );
+                                  (entry['routeIds'] as Set<String>).add(
+                                    routeId,
+                                  );
+                                  (entry['variantKeys'] as Set<String>).add(
+                                    v.key,
+                                  );
+                                  entry['activeToday'] =
+                                      (entry['activeToday'] as bool) ||
+                                      v.activeToday;
+                                }
+                              }
+
+                              final agList = aggregated.entries
+                                  .map((e) => e.value)
+                                  .toList();
+                              if (agList.isEmpty) {
+                                return const SizedBox.shrink();
+                              }
+                              return ExpansionTile(
+                                title: Text(
+                                  group.longName != null
+                                      ? '${group.shortName} - ${group.longName}'
+                                      : group.shortName,
                                 ),
-                                secondary: Column(
-                                  mainAxisSize: MainAxisSize.min,
-                                  children: [
-                                    CircleAvatar(
-                                      backgroundColor: color,
-                                      child: Text(
-                                        groupKey,
-                                        style: const TextStyle(
-                                          color: Colors.white,
-                                          fontSize: 12,
-                                        ),
-                                      ),
+                                subtitle: _showAllVariants
+                                    ? null
+                                    : const Text('Solo varianti attive oggi'),
+                                children: agList.map((entry) {
+                                  final label = entry['label'] as String;
+                                  final variantKeys =
+                                      (entry['variantKeys'] as Set<String>)
+                                          .toList();
+                                  final routeIds =
+                                      (entry['routeIds'] as Set<String>)
+                                          .toList();
+                                  final isSelected = variantKeys.any(
+                                    (k) => _selectedVariantKeys.contains(k),
+                                  );
+
+                                  // choose a color based on the first route in the aggregated set
+                                  Color color;
+                                  dynamic route;
+                                  if (routeIds.isNotEmpty) {
+                                    route = _routes.firstWhere(
+                                      (r) => r.id == routeIds.first,
+                                    );
+                                  }
+                                  color = _parseColor(
+                                    route?.color as String?,
+                                    index,
+                                  );
+                                  final bool isTram = route != null
+                                      ? _routeIsTram(route)
+                                      : false;
+
+                                  return CheckboxListTile(
+                                    value: isSelected,
+                                    onChanged: (val) async {
+                                      if (val == true) {
+                                        // add all underlying variant keys
+                                        for (final k in variantKeys) {
+                                          _selectedVariantKeys.add(k);
+                                          final v = _variantsByKey[k];
+                                          if (v != null)
+                                            await _loadVariantShape(v);
+                                        }
+                                      } else {
+                                        for (final k in variantKeys) {
+                                          _selectedVariantKeys.remove(k);
+                                          _variantPointsMap.remove(k);
+                                          _variantColors.remove(k);
+                                        }
+                                        setState(() {});
+                                      }
+                                      await _loadStopsForSelectedVariants();
+                                      _refreshRealtimeSnapshot();
+                                      setModalState(() {});
+                                    },
+                                    title: Text(label),
+                                    subtitle: Text(
+                                      entry['activeToday'] as bool
+                                          ? 'attiva oggi'
+                                          : 'non attiva oggi',
                                     ),
-                                    if (isTram)
-                                      Padding(
-                                        padding: const EdgeInsets.only(
-                                          top: 4.0,
-                                        ),
-                                        child: Container(
-                                          padding: const EdgeInsets.symmetric(
-                                            horizontal: 6.0,
-                                            vertical: 2.0,
-                                          ),
-                                          decoration: BoxDecoration(
-                                            color: Colors.grey.shade200,
-                                            borderRadius: BorderRadius.circular(
-                                              8.0,
-                                            ),
-                                          ),
-                                          child: const Text(
-                                            'tram',
-                                            style: TextStyle(
-                                              fontSize: 10,
-                                              color: Colors.black87,
+                                    secondary: Column(
+                                      mainAxisSize: MainAxisSize.min,
+                                      children: [
+                                        CircleAvatar(
+                                          backgroundColor: color,
+                                          child: Text(
+                                            groupKey,
+                                            style: const TextStyle(
+                                              color: Colors.white,
+                                              fontSize: 12,
                                             ),
                                           ),
                                         ),
-                                      ),
-                                  ],
-                                ),
+                                        if (isTram)
+                                          Padding(
+                                            padding: const EdgeInsets.only(
+                                              top: 4.0,
+                                            ),
+                                            child: Container(
+                                              padding:
+                                                  const EdgeInsets.symmetric(
+                                                    horizontal: 6.0,
+                                                    vertical: 2.0,
+                                                  ),
+                                              decoration: BoxDecoration(
+                                                color: Colors.grey.shade200,
+                                                borderRadius:
+                                                    BorderRadius.circular(8.0),
+                                              ),
+                                              child: const Text(
+                                                'tram',
+                                                style: TextStyle(
+                                                  fontSize: 10,
+                                                  color: Colors.black87,
+                                                ),
+                                              ),
+                                            ),
+                                          ),
+                                      ],
+                                    ),
+                                  );
+                                }).toList(),
                               );
-                            }).toList(),
+                            },
                           );
                         },
                       ),
@@ -1603,48 +1633,50 @@ class _MapScreenFixedState extends State<MapScreenFixed> {
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Text('DB stats', style: Theme.of(context).textTheme.titleLarge),
-            const SizedBox(height: 8),
-            for (final s in info)
-              Padding(
-                padding: const EdgeInsets.symmetric(vertical: 4),
-                child: Text(s),
+              const SizedBox(height: 8),
+              for (final s in info)
+                Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 4),
+                  child: Text(s),
+                ),
+              const SizedBox(height: 8),
+              Row(
+                children: [
+                  ElevatedButton(
+                    onPressed: () {
+                      Navigator.of(ctx).pop();
+                      _loadRouteData();
+                    },
+                    child: const Text('Force reload route'),
+                  ),
+                  const SizedBox(width: 8),
+                  ElevatedButton(
+                    onPressed: () async {
+                      Navigator.of(ctx).pop();
+                      // Import only routes/trips/shapes from bundled assets (skip stops)
+                      final snack = ScaffoldMessenger.of(context);
+                      snack.showSnackBar(
+                        const SnackBar(
+                          content: Text('Importing GTFS routes...'),
+                        ),
+                      );
+                      final importer = GtfsImporter(_db);
+                      await importer.importRoutes();
+                      await importer.importTrips();
+                      await importer.importShapes();
+                      snack.showSnackBar(
+                        const SnackBar(content: Text('GTFS import completed')),
+                      );
+                      _loadRouteData();
+                    },
+                    child: const Text('Import GTFS (assets)'),
+                  ),
+                ],
               ),
-            const SizedBox(height: 8),
-            Row(
-              children: [
-                ElevatedButton(
-                  onPressed: () {
-                    Navigator.of(ctx).pop();
-                    _loadRouteData();
-                  },
-                  child: const Text('Force reload route'),
-                ),
-                const SizedBox(width: 8),
-                ElevatedButton(
-                  onPressed: () async {
-                    Navigator.of(ctx).pop();
-                    // Import only routes/trips/shapes from bundled assets (skip stops)
-                    final snack = ScaffoldMessenger.of(context);
-                    snack.showSnackBar(
-                      const SnackBar(content: Text('Importing GTFS routes...')),
-                    );
-                    final importer = GtfsImporter(_db);
-                    await importer.importRoutes();
-                    await importer.importTrips();
-                    await importer.importShapes();
-                    snack.showSnackBar(
-                      const SnackBar(content: Text('GTFS import completed')),
-                    );
-                    _loadRouteData();
-                  },
-                  child: const Text('Import GTFS (assets)'),
-                ),
-              ],
-            ),
-          ],
+            ],
+          ),
         ),
       ),
-    ),
     );
   }
 

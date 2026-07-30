@@ -9,11 +9,13 @@ Future<void> main() async {
   final db = AppDatabase();
   final existingStops = await db.select(db.stops).get();
   if (existingStops.isEmpty) {
-    print('DB empty — importing GTFS routes/trips/shapes from assets (no stops)...');
+    print('DB empty — importing GTFS data from assets...');
     final importer = GtfsImporter(db);
+    await importer.importStops();
     await importer.importRoutes();
     await importer.importTrips();
     await importer.importShapes();
+    await importer.importStopTimes();
     print('GTFS import completed.');
   } else {
     print('DB already has ${existingStops.length} stops — skipping GTFS import.');
