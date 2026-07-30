@@ -48,18 +48,21 @@ class GtfsImporter {
     for (final row in rows.skip(1)) {
       try {
         final id = row[0].toString();
+        final agencyId = row.length > 1 && row[1] != null && row[1].toString().isNotEmpty ? row[1].toString() : null;
         final shortName = row.length > 2 ? row[2].toString() : '';
         final longName = row.length > 3 && row[3] != null ? row[3].toString() : null;
-        final color = row.length > 7 && row[7] != null && row[7].toString().isNotEmpty
-            ? row[7].toString()
-            : null;
+        final routeType = row.length > 5 && row[5] != null && row[5].toString().isNotEmpty ? int.tryParse(row[5].toString()) : null;
+        final color = row.length > 7 && row[7] != null && row[7].toString().isNotEmpty ? row[7].toString() : null;
 
-        companions.add(RoutesCompanion.insert(
+        var comp = RoutesCompanion.insert(
           id: id,
           shortName: shortName,
           longName: Value(longName),
           color: Value(color),
-        ));
+        );
+        // add optional fields via copyWith to avoid depending on insert signature
+        comp = comp.copyWith(agencyId: Value(agencyId), routeType: Value(routeType));
+        companions.add(comp);
       } catch (e) {
         print('Skipping route row due to parse error: $e -- row: $row');
       }

@@ -38,6 +38,20 @@ class RouteGroup {
   RouteGroup({required this.shortName, required this.routes, this.longName});
 }
 
+// Small value object used when projecting a LatLng onto a polyline.
+class _ProjectPointResult {
+  final LatLng? point;
+  final int segmentIndex;
+  final double t;
+  final double distanceMeters;
+  const _ProjectPointResult(
+    this.point,
+    this.segmentIndex,
+    this.t,
+    this.distanceMeters,
+  );
+}
+
 class MapScreenFixed extends StatefulWidget {
   const MapScreenFixed({super.key});
 
@@ -58,6 +72,12 @@ class _MapScreenFixedState extends State<MapScreenFixed> {
   // Available routes from DB (kept as dynamic to avoid name clashes with Flutter's Route type)
   List _routes = [];
   List<RouteGroup> _routeGroups = [];
+  // Routes split by agency_id semantics: 'U' = urbano, 'E' = extraurbano
+  // Each entry is a map { 'route': <db row>, 'isTram': bool }
+  List<Map<String, dynamic>> _urbanRoutes = [];
+  List<Map<String, dynamic>> _extraUrbanRoutes = [];
+  // Routes with agency_id different from 'U' or 'E'
+  List<Map<String, dynamic>> _otherRoutes = [];
 
   // Variants: routeId -> list of variants (service/shape combinations)
   final Map<String, List<RouteVariant>> _routeVariants = {};
@@ -82,6 +102,11 @@ class _MapScreenFixedState extends State<MapScreenFixed> {
   final double _stopsZoomThreshold = 15.0;
 
   GtfsServiceCalendar? _serviceCalendar;
+  // Active filter for which routes should be shown in the selector / used when
+  // querying viewport stops. Default to urbano ('U') as requested, but note
+  // that we still keep variant selection empty on startup for simplicity.
+  // Allowed values: 'ALL', 'U', 'E', or any other agency id present in the DB.
+  String _activeRouteFilter = 'U';
   bool _showAllVariants = false;
 
   final GtfsRealtimeService _realtimeService = GtfsRealtimeService();
@@ -93,6 +118,8 @@ class _MapScreenFixedState extends State<MapScreenFixed> {
   // Trip currently highlighted by the user (tapped). We show a red arrow for it.
   String? _highlightedTripId;
   LatLng? _highlightedTripPosition;
+  // Shape id for the highlighted trip (if available) to enable splitting the polyline.
+  String? _highlightedShapeId;
 
   // Simple model for a route variant (route + service + shape)
   // key must be unique per variant e.g. '$routeId|$serviceId|$shapeId'
@@ -141,15 +168,18 @@ class _MapScreenFixedState extends State<MapScreenFixed> {
                   _loadStopsForSelectedVariants();
                 } else if (newZoom >= _stopsZoomThreshold) {
                   _viewportDebounceTimer?.cancel();
-                  _viewportDebounceTimer = Timer(const Duration(milliseconds: 250), () {
-                    if (mounted) {
-                      if (_showViewportStops) {
-                        _loadStopsInViewport();
-                      } else {
-                        _loadStopsForSelectedVariants();
+                  _viewportDebounceTimer = Timer(
+                    const Duration(milliseconds: 250),
+                    () {
+                      if (mounted) {
+                        if (_showViewportStops) {
+                          _loadStopsInViewport();
+                        } else {
+                          _loadStopsForSelectedVariants();
+                        }
                       }
-                    }
-                  });
+                    },
+                  );
                 }
                 // If viewport-stop mode is enabled, whenever the map moves while zoomed-in
                 // refresh the viewport stops (debounced above). If zoom is below threshold
@@ -162,7 +192,8 @@ class _MapScreenFixedState extends State<MapScreenFixed> {
             ),
             children: [
               TileLayer(
-                urlTemplate: 'https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png',
+                urlTemplate:
+                    'https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png',
                 subdomains: const ['a', 'b', 'c'],
                 userAgentPackageName: 'it.example.torino_transit',
                 maxNativeZoom: 19,
@@ -170,31 +201,111 @@ class _MapScreenFixedState extends State<MapScreenFixed> {
                 backgroundColor: Colors.grey.shade200,
               ),
 
-               if (_variantPointsMap.isNotEmpty)
-                 PolylineLayer(
-                   polylines: _variantPointsMap.entries
-                       .where((e) => _selectedVariantKeys.contains(e.key))
-                       .map((e) {
-                     final color = _variantColors[e.key] ?? Colors.blueAccent;
-                     return Polyline(points: e.value, strokeWidth: 4.0, color: color);
-                   }).toList(),
-                 ),
-
+              if (_variantPointsMap.isNotEmpty)
                 Builder(
                   builder: (_) {
-                    final vehicleMarkers = _buildVehicleMarkers();
-                    if (vehicleMarkers.isEmpty) return const SizedBox.shrink();
-                    return MarkerLayer(markers: vehicleMarkers);
+                    final polylines = <Polyline>[];
+                    for (final e in _variantPointsMap.entries.where(
+                      (e) => _selectedVariantKeys.contains(e.key),
+                    )) {
+                      final variantKey = e.key;
+                      final pts = e.value;
+                      final baseColor =
+                          _variantColors[variantKey] ?? Colors.blueAccent;
+
+                      // If this variant corresponds to the highlighted shape, try to split
+                      final variant = _variantsByKey[variantKey];
+                      final shapeId = variant?.shapeId;
+                      if (shapeId != null &&
+                          _highlightedShapeId != null &&
+                          shapeId == _highlightedShapeId &&
+                          pts.length >= 2) {
+                        // get the realtime vehicle position for the highlighted trip if present
+                        GtfsRealtimeVehiclePosition? hv;
+                        for (final v in _realtimeSnapshot.vehicles) {
+                          if (v.tripId == _highlightedTripId) {
+                            hv = v;
+                            break;
+                          }
+                        }
+
+                        final refPos =
+                            (hv != null &&
+                                hv.latitude != null &&
+                                hv.longitude != null)
+                            ? LatLng(hv.latitude!, hv.longitude!)
+                            : _highlightedTripPosition;
+
+                        if (refPos != null) {
+                          final proj = _projectPointOntoShape(pts, refPos);
+                          // only split if the projection is reasonably close to the route
+                          if (proj.point != null &&
+                              proj.distanceMeters < 500.0) {
+                            final past = _sublistBetween(
+                              pts,
+                              0,
+                              0.0,
+                              proj.segmentIndex,
+                              proj.t,
+                            );
+                            final future = _sublistBetween(
+                              pts,
+                              proj.segmentIndex,
+                              proj.t,
+                              pts.length - 2,
+                              1.0,
+                            );
+                            if (past.length >= 2)
+                              polylines.add(
+                                Polyline(
+                                  points: past,
+                                  color: baseColor.withOpacity(0.35),
+                                  strokeWidth: 4.0,
+                                ),
+                              );
+                            if (future.length >= 2)
+                              polylines.add(
+                                Polyline(
+                                  points: future,
+                                  color: baseColor,
+                                  strokeWidth: 5.0,
+                                ),
+                              );
+                            continue;
+                          }
+                        }
+                      }
+
+                      // Default: draw full polyline
+                      polylines.add(
+                        Polyline(
+                          points: pts,
+                          strokeWidth: 4.0,
+                          color: baseColor,
+                        ),
+                      );
+                    }
+                    return PolylineLayer(polylines: polylines);
                   },
                 ),
 
-                  // Viewport stops (toggled by the user) - only when zoomed in enough
-                  if (_viewportStopMarkers.isNotEmpty && _currentZoom >= _stopsZoomThreshold)
-                    MarkerLayer(markers: _viewportStopMarkers),
+              Builder(
+                builder: (_) {
+                  final vehicleMarkers = _buildVehicleMarkers();
+                  if (vehicleMarkers.isEmpty) return const SizedBox.shrink();
+                  return MarkerLayer(markers: vehicleMarkers);
+                },
+              ),
 
-               // Show stop markers for selected variants only when zoomed in enough
-               if (_selectedStopMarkers.isNotEmpty && _currentZoom >= _stopsZoomThreshold)
-                 MarkerLayer(markers: _selectedStopMarkers),
+              // Viewport stops (toggled by the user) - only when zoomed in enough
+              if (_viewportStopMarkers.isNotEmpty &&
+                  _currentZoom >= _stopsZoomThreshold)
+                MarkerLayer(markers: _viewportStopMarkers),
+
+              // Show stop markers for selected variants only when zoomed in enough
+              if (_selectedStopMarkers.isNotEmpty &&
+                  _currentZoom >= _stopsZoomThreshold)
+                MarkerLayer(markers: _selectedStopMarkers),
             ],
           ),
 
@@ -285,6 +396,21 @@ class _MapScreenFixedState extends State<MapScreenFixed> {
   Future<void> _loadRouteData() async {
     final routes = await _db.select(_db.routes).get();
     _routes = routes;
+    // Build urban / extraurban lists based on agency_id convention
+    _urbanRoutes = [];
+    _extraUrbanRoutes = [];
+    _otherRoutes = [];
+    for (final r in routes) {
+      final agencyId = (r.agencyId ?? '').toString();
+      final entry = {'route': r, 'isTram': _routeIsTram(r)};
+      if (agencyId == 'U') {
+        _urbanRoutes.add(entry);
+      } else if (agencyId == 'E') {
+        _extraUrbanRoutes.add(entry);
+      } else {
+        _otherRoutes.add(entry);
+      }
+    }
     _routeGroups = _buildRouteGroups(routes);
 
     _serviceCalendar ??= await GtfsServiceCalendar.loadFromAssets();
@@ -321,7 +447,9 @@ class _MapScreenFixedState extends State<MapScreenFixed> {
 
     for (final rt in _routes) {
       final routeId = rt.id as String;
-      final tripsForRoute = await (_db.select(_db.trips)..where((t) => t.routeId.equals(routeId))).get();
+      final tripsForRoute = await (_db.select(
+        _db.trips,
+      )..where((t) => t.routeId.equals(routeId))).get();
 
       // Build a mapping: serviceId -> shapeId -> list of trips (so we can create a variant per shape/direction)
       final Map<String, Map<String, List<dynamic>>> serviceShapeMap = {};
@@ -337,15 +465,22 @@ class _MapScreenFixedState extends State<MapScreenFixed> {
       for (final serviceEntry in serviceShapeMap.entries) {
         final serviceId = serviceEntry.key;
         final shapeMap = serviceEntry.value;
-        final serviceLabel = serviceId.isEmpty ? 'default' : (_serviceCalendar?.labelFor(serviceId) ?? _friendlyServiceLabel(serviceId));
-        final isServiceActive = serviceId.isEmpty ? true : (_serviceCalendar?.isActive(serviceId, today) ?? true);
+        final serviceLabel = serviceId.isEmpty
+            ? 'default'
+            : (_serviceCalendar?.labelFor(serviceId) ??
+                  _friendlyServiceLabel(serviceId));
+        final isServiceActive = serviceId.isEmpty
+            ? true
+            : (_serviceCalendar?.isActive(serviceId, today) ?? true);
 
         for (final shapeEntry in shapeMap.entries) {
           final shapeId = shapeEntry.key;
           final tripsList = shapeEntry.value;
           final key = '$routeId|$serviceId|$shapeId';
 
-          final baseLabel = serviceId.isEmpty ? rt.shortName : '${rt.shortName} - $serviceLabel';
+          final baseLabel = serviceId.isEmpty
+              ? rt.shortName
+              : '${rt.shortName} - $serviceLabel';
           String directionNote = '';
           int shapeCount = 1;
 
@@ -354,14 +489,20 @@ class _MapScreenFixedState extends State<MapScreenFixed> {
             try {
               final sampleTrip = tripsList.first;
               final tripId = sampleTrip.id as String;
-              final stopTimes = await (_db.select(_db.stopTimes)
-                    ..where((st) => st.tripId.equals(tripId))
-                    ..orderBy([(st) => drift.OrderingTerm(expression: st.stopSequence)])
-                  ).get();
+              final stopTimes =
+                  await (_db.select(_db.stopTimes)
+                        ..where((st) => st.tripId.equals(tripId))
+                        ..orderBy([
+                          (st) =>
+                              drift.OrderingTerm(expression: st.stopSequence),
+                        ]))
+                      .get();
               if (stopTimes.isNotEmpty) {
                 final startStopId = stopTimes.first.stopId;
                 final endStopId = stopTimes.last.stopId;
-                final stopsRows = await (_db.select(_db.stops)..where((s) => s.id.isIn([startStopId, endStopId]))).get();
+                final stopsRows = await (_db.select(
+                  _db.stops,
+                )..where((s) => s.id.isIn([startStopId, endStopId]))).get();
                 final stopsById = {for (final s in stopsRows) s.id: s};
                 final startName = stopsById[startStopId]?.name ?? startStopId;
                 final endName = stopsById[endStopId]?.name ?? endStopId;
@@ -376,7 +517,9 @@ class _MapScreenFixedState extends State<MapScreenFixed> {
             directionNote = 'tracciato $shapeId';
           }
 
-          final label = directionNote.isNotEmpty ? '$baseLabel • $directionNote' : baseLabel;
+          final label = directionNote.isNotEmpty
+              ? '$baseLabel • $directionNote'
+              : baseLabel;
           final v = RouteVariant(
             key: key,
             routeId: routeId,
@@ -420,7 +563,9 @@ class _MapScreenFixedState extends State<MapScreenFixed> {
   List<RouteGroup> _buildRouteGroups(List routes) {
     final byShortName = <String, List<dynamic>>{};
     for (final r in routes) {
-      final shortName = (r.shortName ?? '').toString().trim().isEmpty ? (r.id ?? '').toString() : r.shortName.toString().trim();
+      final shortName = (r.shortName ?? '').toString().trim().isEmpty
+          ? (r.id ?? '').toString()
+          : r.shortName.toString().trim();
       byShortName.putIfAbsent(shortName, () => <dynamic>[]).add(r);
     }
 
@@ -434,7 +579,11 @@ class _MapScreenFixedState extends State<MapScreenFixed> {
           break;
         }
       }
-      return RouteGroup(shortName: entry.key, longName: longName, routes: routesInGroup);
+      return RouteGroup(
+        shortName: entry.key,
+        longName: longName,
+        routes: routesInGroup,
+      );
     }).toList();
 
     groups.sort((a, b) => _compareRouteShortName(a.shortName, b.shortName));
@@ -463,9 +612,11 @@ class _MapScreenFixedState extends State<MapScreenFixed> {
   Future<void> _loadVariantShape(RouteVariant v) async {
     try {
       if (v.shapeId == null || v.shapeId!.isEmpty) return;
-      final shapeRows = await (_db.select(_db.shapePoints)
-        ..where((s) => s.shapeId.equals(v.shapeId!))
-        ..orderBy([(s) => drift.OrderingTerm(expression: s.sequence)])).get();
+      final shapeRows =
+          await (_db.select(_db.shapePoints)
+                ..where((s) => s.shapeId.equals(v.shapeId!))
+                ..orderBy([(s) => drift.OrderingTerm(expression: s.sequence)]))
+              .get();
       final points = shapeRows.map((s) => LatLng(s.lat, s.lon)).toList();
       _variantPointsMap[v.key] = points;
       _shapePointsCache[v.shapeId!] = points;
@@ -494,7 +645,10 @@ class _MapScreenFixedState extends State<MapScreenFixed> {
     if (allPoints.isEmpty) return;
     try {
       final bounds = LatLngBounds.fromPoints(allPoints);
-      _mapController.fitBounds(bounds, options: FitBoundsOptions(padding: EdgeInsets.all(40)));
+      _mapController.fitBounds(
+        bounds,
+        options: FitBoundsOptions(padding: EdgeInsets.all(40)),
+      );
     } catch (e) {
       debugPrint('fitBounds failed: $e');
     }
@@ -533,6 +687,18 @@ class _MapScreenFixedState extends State<MapScreenFixed> {
     return null;
   }
 
+  bool _routeIsTram(dynamic r) {
+    try {
+      final rt = r.routeType;
+      if (rt == null) return false;
+      if (rt is int) return rt == 0;
+      final s = rt.toString();
+      return s == '0';
+    } catch (_) {
+      return false;
+    }
+  }
+
   Set<String> _selectedRouteIds() {
     final ids = <String>{};
     for (final key in _selectedVariantKeys) {
@@ -544,7 +710,8 @@ class _MapScreenFixedState extends State<MapScreenFixed> {
 
   List<Marker> _buildVehicleMarkers() {
     final selectedRouteIds = _selectedRouteIds();
-    if (selectedRouteIds.isEmpty || _realtimeSnapshot.vehicles.isEmpty) return [];
+    if (selectedRouteIds.isEmpty || _realtimeSnapshot.vehicles.isEmpty)
+      return [];
 
     final markers = <Marker>[];
     for (final vehicle in _realtimeSnapshot.vehicles) {
@@ -556,7 +723,12 @@ class _MapScreenFixedState extends State<MapScreenFixed> {
 
       final route = _routeById(routeId);
       final color = _parseColor(route?.color as String?, markers.length);
-      final label = (route?.shortName ?? vehicle.vehicleLabel ?? vehicle.vehicleId ?? routeId).toString();
+      final label =
+          (route?.shortName ??
+                  vehicle.vehicleLabel ??
+                  vehicle.vehicleId ??
+                  routeId)
+              .toString();
       final angle = ((vehicle.bearing ?? 0.0) * math.pi) / 180.0;
 
       markers.add(
@@ -572,7 +744,7 @@ class _MapScreenFixedState extends State<MapScreenFixed> {
               },
               child: Transform.rotate(
                 angle: angle,
-                child: Icon(Icons.navigation, color: color, size: 34),
+                child: Icon(Icons.directions_bus, color: color, size: 34),
               ),
             ),
           ),
@@ -592,23 +764,28 @@ class _MapScreenFixedState extends State<MapScreenFixed> {
 
       if (hv != null && hv.latitude != null && hv.longitude != null) {
         final angle = ((hv.bearing ?? 0.0) * math.pi) / 180.0;
-        markers.add(Marker(
-          width: 52,
-          height: 52,
-          point: LatLng(hv.latitude!, hv.longitude!),
-          builder: (ctx) => Transform.rotate(
-            angle: angle,
-            child: Icon(Icons.navigation, color: Colors.red, size: 44),
+        markers.add(
+          Marker(
+            width: 52,
+            height: 52,
+            point: LatLng(hv.latitude!, hv.longitude!),
+            builder: (ctx) => Transform.rotate(
+              angle: angle,
+              child: Icon(Icons.navigation, color: Colors.red, size: 44),
+            ),
           ),
-        ));
+        );
       } else if (_highlightedTripPosition != null) {
         // Fallback: show red arrow at the stored fallback position (usually the stop)
-        markers.add(Marker(
-          width: 48,
-          height: 48,
-          point: _highlightedTripPosition!,
-          builder: (ctx) => const Icon(Icons.navigation, color: Colors.red, size: 40),
-        ));
+        markers.add(
+          Marker(
+            width: 48,
+            height: 48,
+            point: _highlightedTripPosition!,
+            builder: (ctx) =>
+                const Icon(Icons.navigation, color: Colors.red, size: 40),
+          ),
+        );
       }
     }
     return markers;
@@ -632,13 +809,16 @@ class _MapScreenFixedState extends State<MapScreenFixed> {
         final v = _variantsByKey[key];
         if (v == null) continue;
         final tripsQuery = _db.select(_db.trips);
-        final trips = await (tripsQuery
-          ..where((t) {
-            drift.Expression<bool> expr = t.routeId.equals(v.routeId);
-            if (v.serviceId != null && v.serviceId!.isNotEmpty) expr = expr & t.serviceId.equals(v.serviceId!);
-            if (v.shapeId != null && v.shapeId!.isNotEmpty) expr = expr & t.shapeId.equals(v.shapeId!);
-            return expr;
-          })).get();
+        final trips =
+            await (tripsQuery..where((t) {
+                  drift.Expression<bool> expr = t.routeId.equals(v.routeId);
+                  if (v.serviceId != null && v.serviceId!.isNotEmpty)
+                    expr = expr & t.serviceId.equals(v.serviceId!);
+                  if (v.shapeId != null && v.shapeId!.isNotEmpty)
+                    expr = expr & t.shapeId.equals(v.shapeId!);
+                  return expr;
+                }))
+                .get();
         for (final t in trips) {
           tripIds.add(t.id);
         }
@@ -649,20 +829,26 @@ class _MapScreenFixedState extends State<MapScreenFixed> {
         return;
       }
 
-      final stopTimes = await (_db.select(_db.stopTimes)..where((st) => st.tripId.isIn(tripIds.toList()))).get();
+      final stopTimes = await (_db.select(
+        _db.stopTimes,
+      )..where((st) => st.tripId.isIn(tripIds.toList()))).get();
       final stopIds = stopTimes.map((st) => st.stopId).toSet().toList();
       if (stopIds.isEmpty) {
         if (mounted) setState(() {});
         return;
       }
 
-      var stops = await (_db.select(_db.stops)..where((s) => s.id.isIn(stopIds))).get();
+      var stops = await (_db.select(
+        _db.stops,
+      )..where((s) => s.id.isIn(stopIds))).get();
 
       // If we can get visible bounds from the map, filter stops to the viewport
       try {
         final bounds = _mapController.bounds;
         if (bounds != null) {
-          stops = stops.where((stop) => bounds.contains(LatLng(stop.lat, stop.lon))).toList();
+          stops = stops
+              .where((stop) => bounds.contains(LatLng(stop.lat, stop.lon)))
+              .toList();
         }
       } catch (_) {
         // ignore if bounds not available
@@ -670,15 +856,20 @@ class _MapScreenFixedState extends State<MapScreenFixed> {
 
       final markers = <Marker>[];
       for (final stop in stops) {
-        markers.add(Marker(
-          width: 40,
-          height: 40,
-          point: LatLng(stop.lat, stop.lon),
-          builder: (ctx) => GestureDetector(
-            onTap: () => _showNextDepartures(stop.id, variantKeys: Set<String>.from(_selectedVariantKeys)),
-            child: const Icon(Icons.location_on, color: Colors.red, size: 32),
+        markers.add(
+          Marker(
+            width: 40,
+            height: 40,
+            point: LatLng(stop.lat, stop.lon),
+            builder: (ctx) => GestureDetector(
+              onTap: () => _showNextDepartures(
+                stop.id,
+                variantKeys: Set<String>.from(_selectedVariantKeys),
+              ),
+              child: const Icon(Icons.location_on, color: Colors.red, size: 32),
+            ),
           ),
-        ));
+        );
       }
 
       _selectedStopMarkers = markers;
@@ -704,7 +895,13 @@ class _MapScreenFixedState extends State<MapScreenFixed> {
     _viewportStopMarkers = [];
     if (_currentZoom < _stopsZoomThreshold) {
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text("Effettua uno zoom più ravvicinato per mostrare le fermate nell'area")));
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text(
+              "Effettua uno zoom più ravvicinato per mostrare le fermate nell'area",
+            ),
+          ),
+        );
       }
       if (mounted) setState(() {});
       return;
@@ -712,7 +909,10 @@ class _MapScreenFixedState extends State<MapScreenFixed> {
     try {
       final bounds = _mapController.bounds;
       if (bounds == null) {
-        if (mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Mappa non pronta')));
+        if (mounted)
+          ScaffoldMessenger.of(
+            context,
+          ).showSnackBar(const SnackBar(content: Text('Mappa non pronta')));
         return;
       }
 
@@ -724,30 +924,65 @@ class _MapScreenFixedState extends State<MapScreenFixed> {
       final minLon = sw.longitude;
       final maxLon = ne.longitude;
 
-      final result = await _db.customSelect(
-        'SELECT id, name, lat, lon FROM stops WHERE lat BETWEEN ? AND ? AND lon BETWEEN ? AND ?',
-        variables: [
+      // If an active route filter is present (e.g. 'U' = urbano), only return
+      // stops that are served by routes matching that filter. This keeps viewport
+      // stops consistent with the route selector filter.
+      late final List<dynamic> result;
+      if (_activeRouteFilter == 'ALL') {
+        result = await _db
+            .customSelect(
+              'SELECT id, name, lat, lon FROM stops WHERE lat BETWEEN ? AND ? AND lon BETWEEN ? AND ?',
+              variables: [
+                drift.Variable.withReal(minLat),
+                drift.Variable.withReal(maxLat),
+                drift.Variable.withReal(minLon),
+                drift.Variable.withReal(maxLon),
+              ],
+            )
+            .get();
+      } else {
+        // Build a query that restricts stops to those referenced by trips/routes
+        // whose routes.agency_id matches the active filter. For 'O' (Altre) we
+        // accept agency_id NOT IN ('U','E').
+        String subcondition;
+        List<drift.Variable> vars = [
           drift.Variable.withReal(minLat),
           drift.Variable.withReal(maxLat),
           drift.Variable.withReal(minLon),
           drift.Variable.withReal(maxLon),
-        ],
-      ).get();
+        ];
+        if (_activeRouteFilter == 'O') {
+          subcondition = "routes.agency_id NOT IN ('U','E')";
+        } else {
+          subcondition = 'routes.agency_id = ?';
+          // Use withString for textual variables (withText isn't available on this Drift version).
+          vars.add(drift.Variable.withString(_activeRouteFilter));
+        }
+        final sql =
+            'SELECT id, name, lat, lon FROM stops WHERE lat BETWEEN ? AND ? AND lon BETWEEN ? AND ? AND id IN (SELECT DISTINCT stop_times.stop_id FROM stop_times JOIN trips ON trips.id = stop_times.trip_id JOIN routes ON routes.id = trips.route_id WHERE $subcondition)';
+        result = await _db.customSelect(sql, variables: vars).get();
+      }
 
       final markers = <Marker>[];
       for (final row in result) {
         final id = row.read<String>('id');
         final lat = row.read<double>('lat');
         final lon = row.read<double>('lon');
-        markers.add(Marker(
-          width: 40,
-          height: 40,
-          point: LatLng(lat, lon),
-          builder: (ctx) => GestureDetector(
-            onTap: () => _showStopOverview(id),
-            child: const Icon(Icons.location_on, color: Colors.blueAccent, size: 28),
+        markers.add(
+          Marker(
+            width: 40,
+            height: 40,
+            point: LatLng(lat, lon),
+            builder: (ctx) => GestureDetector(
+              onTap: () => _showStopOverview(id),
+              child: const Icon(
+                Icons.location_on,
+                color: Colors.blueAccent,
+                size: 28,
+              ),
+            ),
           ),
-        ));
+        );
       }
 
       _viewportStopMarkers = markers;
@@ -768,14 +1003,17 @@ class _MapScreenFixedState extends State<MapScreenFixed> {
         break;
       }
     }
-    if (vehicle != null && vehicle.latitude != null && vehicle.longitude != null) {
+    if (vehicle != null &&
+        vehicle.latitude != null &&
+        vehicle.longitude != null) {
       final point = LatLng(vehicle.latitude!, vehicle.longitude!);
       final targetZoom = math.max(_currentZoom, 15.0);
       _mapController.move(point, targetZoom);
-      if (mounted) setState(() {
-        _currentCenter = point;
-        _currentZoom = targetZoom;
-      });
+      if (mounted)
+        setState(() {
+          _currentCenter = point;
+          _currentZoom = targetZoom;
+        });
       return true;
     }
 
@@ -804,14 +1042,17 @@ class _MapScreenFixedState extends State<MapScreenFixed> {
           }
         }
       }
-      if (vehicle != null && vehicle.latitude != null && vehicle.longitude != null) {
+      if (vehicle != null &&
+          vehicle.latitude != null &&
+          vehicle.longitude != null) {
         final point = LatLng(vehicle.latitude!, vehicle.longitude!);
         final targetZoom = math.max(_currentZoom, 15.0);
         _mapController.move(point, targetZoom);
-        if (mounted) setState(() {
-          _currentCenter = point;
-          _currentZoom = targetZoom;
-        });
+        if (mounted)
+          setState(() {
+            _currentCenter = point;
+            _currentZoom = targetZoom;
+          });
         return true;
       }
     }
@@ -820,7 +1061,10 @@ class _MapScreenFixedState extends State<MapScreenFixed> {
 
   /// Select all variants belonging to [routeId], load their shapes and stops.
   Future<void> _selectVariantsForRoute(String routeId) async {
-    final keys = _variantsByKey.entries.where((e) => e.value.routeId == routeId).map((e) => e.key).toList();
+    final keys = _variantsByKey.entries
+        .where((e) => e.value.routeId == routeId)
+        .map((e) => e.key)
+        .toList();
     if (keys.isEmpty) return;
     // Focus selection: clear previous variants and show only this route's variants
     _selectedVariantKeys.clear();
@@ -839,13 +1083,23 @@ class _MapScreenFixedState extends State<MapScreenFixed> {
   Future<void> _showStopOverview(String stopId) async {
     // Similar to _showNextDepartures but grouped per line (route shortName)
     final now = DateTime.now();
-    final stop = await (_db.select(_db.stops)..where((s) => s.id.equals(stopId))).getSingleOrNull();
+    final stop = await (_db.select(
+      _db.stops,
+    )..where((s) => s.id.equals(stopId))).getSingleOrNull();
     if (stop == null) return;
 
-    final allStopTimes = await (_db.select(_db.stopTimes)..where((st) => st.stopId.equals(stopId))).get();
+    final allStopTimes = await (_db.select(
+      _db.stopTimes,
+    )..where((st) => st.stopId.equals(stopId))).get();
     if (allStopTimes.isEmpty) {
       if (!mounted) return;
-      showModalBottomSheet(context: context, builder: (ctx) => Padding(padding: const EdgeInsets.all(16), child: Text('Nessuna corsa per ${stop.name}')));
+      showModalBottomSheet(
+        context: context,
+        builder: (ctx) => Padding(
+          padding: const EdgeInsets.all(16),
+          child: Text('Nessuna corsa per ${stop.name}'),
+        ),
+      );
       return;
     }
 
@@ -855,10 +1109,12 @@ class _MapScreenFixedState extends State<MapScreenFixed> {
     final routesById = {for (final r in routeRows) r.id: r};
 
     final vehicleByTripId = <String, GtfsRealtimeVehiclePosition>{
-      for (final v in _realtimeSnapshot.vehicles) if (v.tripId != null) v.tripId!: v,
+      for (final v in _realtimeSnapshot.vehicles)
+        if (v.tripId != null) v.tripId!: v,
     };
     final tripUpdateByTripId = <String, GtfsRealtimeTripUpdate>{
-      for (final u in _realtimeSnapshot.tripUpdates) if (u.tripId != null) u.tripId!: u,
+      for (final u in _realtimeSnapshot.tripUpdates)
+        if (u.tripId != null) u.tripId!: u,
     };
 
     final rows = <_DepartureRow>[];
@@ -874,7 +1130,15 @@ class _MapScreenFixedState extends State<MapScreenFixed> {
         vehicle: trip == null ? null : vehicleByTripId[trip.id],
         tripUpdate: trip == null ? null : tripUpdateByTripId[trip.id],
       );
-      rows.add(_DepartureRow(stopTime: st, trip: trip, route: route, scheduledTime: scheduledTime, estimatedTime: estimated));
+      rows.add(
+        _DepartureRow(
+          stopTime: st,
+          trip: trip,
+          route: route,
+          scheduledTime: scheduledTime,
+          estimatedTime: estimated,
+        ),
+      );
     }
 
     rows.sort((a, b) => _sortDepartureTime(a).compareTo(_sortDepartureTime(b)));
@@ -889,6 +1153,9 @@ class _MapScreenFixedState extends State<MapScreenFixed> {
     if (!mounted) return;
     showModalBottomSheet(
       context: context,
+      // Allow the modal to expand when content is larger than the default
+      // constraints so the internal SingleChildScrollView can scroll safely.
+      isScrollControlled: true,
       builder: (ctx) {
         return Padding(
           padding: const EdgeInsets.all(16.0),
@@ -896,27 +1163,51 @@ class _MapScreenFixedState extends State<MapScreenFixed> {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Text(stop.name ?? stopId, style: Theme.of(context).textTheme.titleLarge),
+                Text(
+                  stop.name ?? stopId,
+                  style: Theme.of(context).textTheme.titleLarge,
+                ),
                 const SizedBox(height: 8),
                 for (final entry in groups.entries)
                   ExpansionTile(
-                    title: Text(entry.key, style: Theme.of(context).textTheme.titleMedium),
+                    title: Text(
+                      entry.key,
+                      style: Theme.of(context).textTheme.titleMedium,
+                    ),
                     children: entry.value.take(6).map<Widget>((row) {
-                      final isPast = _sortDepartureTime(row).isBefore(now.subtract(_pastTolerance));
+                      final isPast = _sortDepartureTime(
+                        row,
+                      ).isBefore(now.subtract(_pastTolerance));
                       return ListTile(
                         dense: true,
                         title: Text(
-                          row.estimatedTime != null ? _formatClock(row.estimatedTime!) : _formatClock(row.scheduledTime),
-                          style: isPast ? const TextStyle(color: Colors.grey) : null,
+                          row.estimatedTime != null
+                              ? _formatClock(row.estimatedTime!)
+                              : _formatClock(row.scheduledTime),
+                          style: isPast
+                              ? const TextStyle(color: Colors.grey)
+                              : null,
                         ),
-                        subtitle: isPast ? const Text('Corsa passata') : Text(row.route?.longName ?? ''),
+                        subtitle: isPast
+                            ? const Text('Corsa passata')
+                            : Text(row.route?.longName ?? ''),
                         onTap: () async {
                           final tripId = row.stopTime.tripId;
-                          final routeId = row.trip?.routeId ?? row.route?.id ?? row.trip?.routeId;
+                          final routeId =
+                              row.trip?.routeId ??
+                              row.route?.id ??
+                              row.trip?.routeId;
                           // Highlight and select route variants
                           _highlightedTripId = tripId;
+                          // try to capture shapeId for the trip so we can split the polyline
+                          try {
+                            _highlightedShapeId = row.trip?.shapeId as String?;
+                          } catch (_) {
+                            _highlightedShapeId = null;
+                          }
                           _highlightedTripPosition = LatLng(stop.lat, stop.lon);
-                          if (routeId != null) await _selectVariantsForRoute(routeId);
+                          if (routeId != null)
+                            await _selectVariantsForRoute(routeId);
                           setState(() {});
 
                           final moved = await _moveMapToVehicleForTrip(tripId);
@@ -925,7 +1216,14 @@ class _MapScreenFixedState extends State<MapScreenFixed> {
                             _highlightedTripPosition = _currentCenter;
                             Navigator.of(context).pop();
                           } else {
-                            if (mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Posizione del mezzo non disponibile per questa corsa')));
+                            if (mounted)
+                              ScaffoldMessenger.of(context).showSnackBar(
+                                const SnackBar(
+                                  content: Text(
+                                    'Posizione del mezzo non disponibile per questa corsa',
+                                  ),
+                                ),
+                              );
                           }
                         },
                       );
@@ -940,7 +1238,8 @@ class _MapScreenFixedState extends State<MapScreenFixed> {
   }
 
   Color _parseColor(String? colorStr, int fallbackIndex) {
-    final defaultColor = Colors.primaries[fallbackIndex % Colors.primaries.length];
+    final defaultColor =
+        Colors.primaries[fallbackIndex % Colors.primaries.length];
     if (colorStr == null || colorStr.trim().isEmpty) return defaultColor;
     var s = colorStr.trim();
     if (s.startsWith('#')) s = s.substring(1);
@@ -959,9 +1258,18 @@ class _MapScreenFixedState extends State<MapScreenFixed> {
     final s = (serviceId ?? '').trim();
     if (s.isEmpty) return 'default';
     final low = s.toLowerCase();
-    if (low.contains('fest') || low.contains('sun') || low.contains('dom') || low.contains('holiday')) return 'festivo';
+    if (low.contains('fest') ||
+        low.contains('sun') ||
+        low.contains('dom') ||
+        low.contains('holiday'))
+      return 'festivo';
     if (low.contains('sat') || low.contains('sab')) return 'sabato';
-    if (low.contains('week') || low.contains('fer') || low.contains('wd') || low.contains('work') || low.contains('lavor')) return 'feriale';
+    if (low.contains('week') ||
+        low.contains('fer') ||
+        low.contains('wd') ||
+        low.contains('work') ||
+        low.contains('lavor'))
+      return 'feriale';
     return serviceId!;
   }
 
@@ -969,142 +1277,302 @@ class _MapScreenFixedState extends State<MapScreenFixed> {
     if (!mounted) return;
     await showModalBottomSheet(
       context: context,
+      isScrollControlled: true,
+      useSafeArea: true,
       builder: (ctx) {
-        return StatefulBuilder(builder: (ctx2, setModalState) {
-          return SizedBox(
-            height: 560,
-            child: Column(
-              children: [
-                Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-                  child: Row(
-                    children: [
-                      Expanded(child: Text('Seleziona linee / variante', style: Theme.of(context).textTheme.titleLarge)),
-                      Row(
+        return StatefulBuilder(
+          builder: (ctx2, setModalState) {
+            return DraggableScrollableSheet(
+              expand: false,
+              initialChildSize: 0.85,
+              minChildSize: 0.45,
+              maxChildSize: 0.95,
+              builder: (context, scrollController) {
+                return Column(
+                  children: [
+                    Padding(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 12,
+                        vertical: 8,
+                      ),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        mainAxisSize: MainAxisSize.min,
                         children: [
-                          const Text('Solo attive'),
-                          Switch(
-                            value: !_showAllVariants,
-                            onChanged: (v) {
-                              _showAllVariants = !v;
-                              setModalState(() {});
-                            },
+                          Text(
+                            'Seleziona linee / variante',
+                            style: Theme.of(context).textTheme.titleLarge,
+                          ),
+                          const SizedBox(height: 8),
+                          Wrap(
+                            spacing: 8,
+                            runSpacing: 4,
+                            crossAxisAlignment: WrapCrossAlignment.center,
+                            children: [
+                              // Filter dropdown to show only urbano/extraurbano/altre/tutte in the selector
+                              DropdownButton<String>(
+                                value: _activeRouteFilter,
+                                items: const [
+                                  DropdownMenuItem(
+                                    value: 'ALL',
+                                    child: Text('Tutte'),
+                                  ),
+                                  DropdownMenuItem(
+                                    value: 'U',
+                                    child: Text('Urbane'),
+                                  ),
+                                  DropdownMenuItem(
+                                    value: 'E',
+                                    child: Text('Extraurbane'),
+                                  ),
+                                  DropdownMenuItem(
+                                    value: 'O',
+                                    child: Text('Altre'),
+                                  ),
+                                ],
+                                onChanged: (v) {
+                                  if (v == null) return;
+                                  _activeRouteFilter = v;
+                                  setModalState(() {});
+                                },
+                              ),
+                              Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  const Text('Solo attive'),
+                                  Switch(
+                                    value: !_showAllVariants,
+                                    onChanged: (v) {
+                                      _showAllVariants = !v;
+                                      setModalState(() {});
+                                    },
+                                  ),
+                                ],
+                              ),
+                              TextButton(
+                                onPressed: () async {
+                                  // select all variants matching the active filter (respecting 'Solo attive')
+                                  final keysToSelect = <String>{};
+                                  for (final entry in _variantsByKey.entries) {
+                                    final v = entry.value;
+                                    final route = _routeById(v.routeId);
+                                    final agencyId = (route?.agencyId ?? '')
+                                        .toString();
+                                    final matchFilter =
+                                        (_activeRouteFilter == 'ALL') ||
+                                        (_activeRouteFilter == 'O'
+                                            ? (agencyId != 'U' &&
+                                                  agencyId != 'E')
+                                            : (agencyId == _activeRouteFilter));
+                                    if (!matchFilter) continue;
+                                    if (!_showAllVariants && !v.activeToday)
+                                      continue;
+                                    keysToSelect.add(entry.key);
+                                  }
+                                  _selectedVariantKeys.addAll(keysToSelect);
+                                  // load shapes and stops for newly selected variants
+                                  for (final k in keysToSelect) {
+                                    final v = _variantsByKey[k];
+                                    if (v != null) await _loadVariantShape(v);
+                                  }
+                                  await _loadStopsForSelectedVariants();
+                                  _refreshRealtimeSnapshot();
+                                  setModalState(() {});
+                                },
+                                child: const Text('Tutte'),
+                              ),
+                              TextButton(
+                                onPressed: () {
+                                  _selectedVariantKeys.clear();
+                                  _variantPointsMap.clear();
+                                  _variantColors.clear();
+                                  _selectedStopMarkers.clear();
+                                  _realtimeSnapshot =
+                                      GtfsRealtimeSnapshot.empty;
+                                  setModalState(() {});
+                                  setState(() {});
+                                },
+                                child: const Text('Nessuna'),
+                              ),
+                            ],
                           ),
                         ],
                       ),
-                      TextButton(
-                        onPressed: () async {
-                          // select all variants
-                          _selectedVariantKeys.addAll(_variantsByKey.keys);
-                          // load shapes and stops
-                          for (final k in _selectedVariantKeys) {
-                            final v = _variantsByKey[k];
-                            if (v != null) await _loadVariantShape(v);
-                          }
-                          await _loadStopsForSelectedVariants();
-                          _refreshRealtimeSnapshot();
-                          setModalState(() {});
-                        },
-                        child: const Text('Tutte'),
-                      ),
-                      TextButton(
-                        onPressed: () {
-                          _selectedVariantKeys.clear();
-                          _variantPointsMap.clear();
-                          _variantColors.clear();
-                          _selectedStopMarkers.clear();
-                          _realtimeSnapshot = GtfsRealtimeSnapshot.empty;
-                          setModalState(() {});
-                          setState(() {});
-                        },
-                        child: const Text('Nessuna'),
-                      ),
-                    ],
-                  ),
-                ),
-                const Divider(height: 1),
-                Expanded(
-                  child: ListView.builder(
-                    itemCount: _routeGroups.length,
-                    itemBuilder: (context, index) {
-                      final group = _routeGroups[index];
-                      final groupRoutes = group.routes;
-                      final groupKey = group.shortName;
+                    ),
+                    const Divider(height: 1),
+                    Expanded(
+                      child: ListView.builder(
+                        controller: scrollController,
+                        itemCount: _routeGroups.length,
+                        itemBuilder: (context, index) {
+                          final group = _routeGroups[index];
+                          final groupRoutes = group.routes;
+                          final groupKey = group.shortName;
 
-                      // Aggregate variants across all routeIds that share the same shortName
-                      final Map<String, Map<String, dynamic>> aggregated = {};
-                      for (final r in groupRoutes) {
-                        final routeId = r.id as String;
-                        final variants = (_routeVariants[routeId] ?? []).where((v) => _showAllVariants || v.activeToday);
-                        for (final v in variants) {
-                          final agKey = '${v.serviceId ?? ''}|${v.shapeId ?? ''}|${v.label}';
-                          final entry = aggregated.putIfAbsent(agKey, () => {
-                            'label': v.label,
-                            'routeIds': <String>{},
-                            'variantKeys': <String>{},
-                            'activeToday': false,
-                            'shapeId': v.shapeId,
-                            'serviceId': v.serviceId,
-                          });
-                          (entry['routeIds'] as Set<String>).add(routeId);
-                          (entry['variantKeys'] as Set<String>).add(v.key);
-                          entry['activeToday'] = (entry['activeToday'] as bool) || v.activeToday;
-                        }
-                      }
-
-                      final agList = aggregated.entries.map((e) => e.value).toList();
-                      return ExpansionTile(
-                        title: Text(group.longName != null ? '${group.shortName} - ${group.longName}' : group.shortName),
-                        subtitle: _showAllVariants ? null : const Text('Solo varianti attive oggi'),
-                        children: agList.map((entry) {
-                          final label = entry['label'] as String;
-                          final variantKeys = (entry['variantKeys'] as Set<String>).toList();
-                          final routeIds = (entry['routeIds'] as Set<String>).toList();
-                          final isSelected = variantKeys.any((k) => _selectedVariantKeys.contains(k));
-
-                          // choose a color based on the first route in the aggregated set
-                          Color color;
-                          dynamic route;
-                          if (routeIds.isNotEmpty) {
-                            route = _routes.firstWhere((r) => r.id == routeIds.first);
-                          }
-                          color = _parseColor(route?.color as String?, index);
-
-                          return CheckboxListTile(
-                            value: isSelected,
-                            onChanged: (val) async {
-                              if (val == true) {
-                                // add all underlying variant keys
-                                for (final k in variantKeys) {
-                                  _selectedVariantKeys.add(k);
-                                  final v = _variantsByKey[k];
-                                  if (v != null) await _loadVariantShape(v);
-                                }
+                          // Aggregate variants across all routeIds that share the same shortName
+                          final Map<String, Map<String, dynamic>> aggregated =
+                              {};
+                          for (final r in groupRoutes) {
+                            // Apply active route filter: skip routes whose agency_id doesn't match
+                            final agencyId = (r.agencyId ?? '').toString();
+                            if (_activeRouteFilter != 'ALL') {
+                              if (_activeRouteFilter == 'O') {
+                                // 'Altre' = not U and not E
+                                if (agencyId == 'U' || agencyId == 'E')
+                                  continue;
                               } else {
-                                for (final k in variantKeys) {
-                                  _selectedVariantKeys.remove(k);
-                                  _variantPointsMap.remove(k);
-                                  _variantColors.remove(k);
-                                }
-                                setState(() {});
+                                if (agencyId != _activeRouteFilter) continue;
                               }
-                              await _loadStopsForSelectedVariants();
-                              _refreshRealtimeSnapshot();
-                              setModalState(() {});
-                            },
-                            title: Text(label),
-                            subtitle: Text(entry['activeToday'] as bool ? 'attiva oggi' : 'non attiva oggi'),
-                            secondary: CircleAvatar(backgroundColor: color, child: Text(groupKey, style: const TextStyle(color: Colors.white, fontSize: 12))),
+                            }
+                            final routeId = r.id as String;
+                            final variants = (_routeVariants[routeId] ?? [])
+                                .where(
+                                  (v) => _showAllVariants || v.activeToday,
+                                );
+                            for (final v in variants) {
+                              final agKey =
+                                  '${v.serviceId ?? ''}|${v.shapeId ?? ''}|${v.label}';
+                              final entry = aggregated.putIfAbsent(
+                                agKey,
+                                () => {
+                                  'label': v.label,
+                                  'routeIds': <String>{},
+                                  'variantKeys': <String>{},
+                                  'activeToday': false,
+                                  'shapeId': v.shapeId,
+                                  'serviceId': v.serviceId,
+                                },
+                              );
+                              (entry['routeIds'] as Set<String>).add(routeId);
+                              (entry['variantKeys'] as Set<String>).add(v.key);
+                              entry['activeToday'] =
+                                  (entry['activeToday'] as bool) ||
+                                  v.activeToday;
+                            }
+                          }
+
+                          final agList = aggregated.entries
+                              .map((e) => e.value)
+                              .toList();
+                          if (agList.isEmpty) {
+                            return const SizedBox.shrink();
+                          }
+                          return ExpansionTile(
+                            title: Text(
+                              group.longName != null
+                                  ? '${group.shortName} - ${group.longName}'
+                                  : group.shortName,
+                            ),
+                            subtitle: _showAllVariants
+                                ? null
+                                : const Text('Solo varianti attive oggi'),
+                            children: agList.map((entry) {
+                              final label = entry['label'] as String;
+                              final variantKeys =
+                                  (entry['variantKeys'] as Set<String>)
+                                      .toList();
+                              final routeIds =
+                                  (entry['routeIds'] as Set<String>).toList();
+                              final isSelected = variantKeys.any(
+                                (k) => _selectedVariantKeys.contains(k),
+                              );
+
+                              // choose a color based on the first route in the aggregated set
+                              Color color;
+                              dynamic route;
+                              if (routeIds.isNotEmpty) {
+                                route = _routes.firstWhere(
+                                  (r) => r.id == routeIds.first,
+                                );
+                              }
+                              color = _parseColor(
+                                route?.color as String?,
+                                index,
+                              );
+                              final bool isTram = route != null
+                                  ? _routeIsTram(route)
+                                  : false;
+
+                              return CheckboxListTile(
+                                value: isSelected,
+                                onChanged: (val) async {
+                                  if (val == true) {
+                                    // add all underlying variant keys
+                                    for (final k in variantKeys) {
+                                      _selectedVariantKeys.add(k);
+                                      final v = _variantsByKey[k];
+                                      if (v != null) await _loadVariantShape(v);
+                                    }
+                                  } else {
+                                    for (final k in variantKeys) {
+                                      _selectedVariantKeys.remove(k);
+                                      _variantPointsMap.remove(k);
+                                      _variantColors.remove(k);
+                                    }
+                                    setState(() {});
+                                  }
+                                  await _loadStopsForSelectedVariants();
+                                  _refreshRealtimeSnapshot();
+                                  setModalState(() {});
+                                },
+                                title: Text(label),
+                                subtitle: Text(
+                                  entry['activeToday'] as bool
+                                      ? 'attiva oggi'
+                                      : 'non attiva oggi',
+                                ),
+                                secondary: Column(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    CircleAvatar(
+                                      backgroundColor: color,
+                                      child: Text(
+                                        groupKey,
+                                        style: const TextStyle(
+                                          color: Colors.white,
+                                          fontSize: 12,
+                                        ),
+                                      ),
+                                    ),
+                                    if (isTram)
+                                      Padding(
+                                        padding: const EdgeInsets.only(
+                                          top: 4.0,
+                                        ),
+                                        child: Container(
+                                          padding: const EdgeInsets.symmetric(
+                                            horizontal: 6.0,
+                                            vertical: 2.0,
+                                          ),
+                                          decoration: BoxDecoration(
+                                            color: Colors.grey.shade200,
+                                            borderRadius: BorderRadius.circular(
+                                              8.0,
+                                            ),
+                                          ),
+                                          child: const Text(
+                                            'tram',
+                                            style: TextStyle(
+                                              fontSize: 10,
+                                              color: Colors.black87,
+                                            ),
+                                          ),
+                                        ),
+                                      ),
+                                  ],
+                                ),
+                              );
+                            }).toList(),
                           );
-                        }).toList(),
-                      );
-                    },
-                  ),
-                ),
-              ],
-            ),
-          );
-        });
+                        },
+                      ),
+                    ),
+                  ],
+                );
+              },
+            );
+          },
+        );
       },
     );
   }
@@ -1126,15 +1594,21 @@ class _MapScreenFixedState extends State<MapScreenFixed> {
     if (!mounted) return;
     showModalBottomSheet(
       context: context,
-      builder: (ctx) => Padding(
-        padding: const EdgeInsets.all(16.0),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text('DB stats', style: Theme.of(context).textTheme.titleLarge),
+      isScrollControlled: true,
+      builder: (ctx) => SingleChildScrollView(
+        child: Padding(
+          padding: const EdgeInsets.all(16.0),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text('DB stats', style: Theme.of(context).textTheme.titleLarge),
             const SizedBox(height: 8),
-            for (final s in info) Padding(padding: const EdgeInsets.symmetric(vertical: 4), child: Text(s)),
+            for (final s in info)
+              Padding(
+                padding: const EdgeInsets.symmetric(vertical: 4),
+                child: Text(s),
+              ),
             const SizedBox(height: 8),
             Row(
               children: [
@@ -1147,18 +1621,22 @@ class _MapScreenFixedState extends State<MapScreenFixed> {
                 ),
                 const SizedBox(width: 8),
                 ElevatedButton(
-                    onPressed: () async {
-                      Navigator.of(ctx).pop();
-                      // Import only routes/trips/shapes from bundled assets (skip stops)
-                      final snack = ScaffoldMessenger.of(context);
-                      snack.showSnackBar(const SnackBar(content: Text('Importing GTFS routes...')));
-                      final importer = GtfsImporter(_db);
-                      await importer.importRoutes();
-                      await importer.importTrips();
-                      await importer.importShapes();
-                      snack.showSnackBar(const SnackBar(content: Text('GTFS import completed')));
-                      _loadRouteData();
-                    },
+                  onPressed: () async {
+                    Navigator.of(ctx).pop();
+                    // Import only routes/trips/shapes from bundled assets (skip stops)
+                    final snack = ScaffoldMessenger.of(context);
+                    snack.showSnackBar(
+                      const SnackBar(content: Text('Importing GTFS routes...')),
+                    );
+                    final importer = GtfsImporter(_db);
+                    await importer.importRoutes();
+                    await importer.importTrips();
+                    await importer.importShapes();
+                    snack.showSnackBar(
+                      const SnackBar(content: Text('GTFS import completed')),
+                    );
+                    _loadRouteData();
+                  },
                   child: const Text('Import GTFS (assets)'),
                 ),
               ],
@@ -1166,10 +1644,15 @@ class _MapScreenFixedState extends State<MapScreenFixed> {
           ],
         ),
       ),
+    ),
     );
   }
 
-  Future<void> _showNextDepartures(String stopId, {Set<String>? variantKeys, Set<String>? routeIds}) async {
+  Future<void> _showNextDepartures(
+    String stopId, {
+    Set<String>? variantKeys,
+    Set<String>? routeIds,
+  }) async {
     final now = DateTime.now();
 
     final selectedTripIds = <String>{};
@@ -1177,34 +1660,48 @@ class _MapScreenFixedState extends State<MapScreenFixed> {
       for (final key in variantKeys) {
         final v = _variantsByKey[key];
         if (v == null) continue;
-        final trips = await (_db.select(_db.trips)
-              ..where((t) {
-                drift.Expression<bool> expr = t.routeId.equals(v.routeId);
-                if (v.serviceId != null && v.serviceId!.isNotEmpty) expr = expr & t.serviceId.equals(v.serviceId!);
-                if (v.shapeId != null && v.shapeId!.isNotEmpty) expr = expr & t.shapeId.equals(v.shapeId!);
-                return expr;
-              }))
-            .get();
+        final trips =
+            await (_db.select(_db.trips)..where((t) {
+                  drift.Expression<bool> expr = t.routeId.equals(v.routeId);
+                  if (v.serviceId != null && v.serviceId!.isNotEmpty)
+                    expr = expr & t.serviceId.equals(v.serviceId!);
+                  if (v.shapeId != null && v.shapeId!.isNotEmpty)
+                    expr = expr & t.shapeId.equals(v.shapeId!);
+                  return expr;
+                }))
+                .get();
         selectedTripIds.addAll(trips.map((t) => t.id));
       }
     } else if (routeIds != null && routeIds.isNotEmpty) {
-      final tripsForRoutes = await (_db.select(_db.trips)..where((t) => t.routeId.isIn(routeIds.toList()))).get();
+      final tripsForRoutes = await (_db.select(
+        _db.trips,
+      )..where((t) => t.routeId.isIn(routeIds.toList()))).get();
       selectedTripIds.addAll(tripsForRoutes.map((t) => t.id));
     } else {
       final allTrips = await _db.select(_db.trips).get();
       selectedTripIds.addAll(allTrips.map((t) => t.id));
     }
 
-    final stop = await (_db.select(_db.stops)..where((s) => s.id.equals(stopId))).getSingleOrNull();
+    final stop = await (_db.select(
+      _db.stops,
+    )..where((s) => s.id.equals(stopId))).getSingleOrNull();
     final tripRows = await _db.select(_db.trips).get();
     final tripsById = {for (final t in tripRows) t.id: t};
     final routeRows = await _db.select(_db.routes).get();
     final routesById = {for (final r in routeRows) r.id: r};
 
-    final allStopTimes = await (_db.select(_db.stopTimes)..where((st) => st.stopId.equals(stopId))).get();
-    final candidateStopTimes = allStopTimes.where((st) => selectedTripIds.contains(st.tripId)).toList();
+    final allStopTimes = await (_db.select(
+      _db.stopTimes,
+    )..where((st) => st.stopId.equals(stopId))).get();
+    final candidateStopTimes = allStopTimes
+        .where((st) => selectedTripIds.contains(st.tripId))
+        .toList();
 
-    candidateStopTimes.sort((a, b) => _parseGtfsTime(a.departureTime).compareTo(_parseGtfsTime(b.departureTime)));
+    candidateStopTimes.sort(
+      (a, b) => _parseGtfsTime(
+        a.departureTime,
+      ).compareTo(_parseGtfsTime(b.departureTime)),
+    );
 
     final vehicleByTripId = <String, GtfsRealtimeVehiclePosition>{
       for (final v in _realtimeSnapshot.vehicles)
@@ -1228,18 +1725,25 @@ class _MapScreenFixedState extends State<MapScreenFixed> {
         vehicle: trip == null ? null : vehicleByTripId[trip.id],
         tripUpdate: trip == null ? null : tripUpdateByTripId[trip.id],
       );
-      rows.add(_DepartureRow(
-        stopTime: st,
-        trip: trip,
-        route: route,
-        scheduledTime: scheduledTime,
-        estimatedTime: estimated,
-      ));
+      rows.add(
+        _DepartureRow(
+          stopTime: st,
+          trip: trip,
+          route: route,
+          scheduledTime: scheduledTime,
+          estimatedTime: estimated,
+        ),
+      );
     }
 
     rows.sort((a, b) => _sortDepartureTime(a).compareTo(_sortDepartureTime(b)));
     final selectedRows = <_DepartureRow>[];
-    final futureRows = rows.where((row) => !_sortDepartureTime(row).isBefore(now.subtract(_pastTolerance))).toList();
+    final futureRows = rows
+        .where(
+          (row) =>
+              !_sortDepartureTime(row).isBefore(now.subtract(_pastTolerance)),
+        )
+        .toList();
     selectedRows.addAll(futureRows.take(3));
     if (selectedRows.length < 3) {
       for (final row in rows) {
@@ -1253,115 +1757,169 @@ class _MapScreenFixedState extends State<MapScreenFixed> {
     for (final row in selectedRows) {
       final routeLabel = row.route?.shortName ?? row.trip?.routeId ?? 'linea';
       final scheduledLabel = _formatClock(row.scheduledTime);
-      final estimatedLabel = row.estimatedTime != null ? _formatClock(row.estimatedTime!) : null;
-      final labelText = (estimatedLabel != null && estimatedLabel != scheduledLabel)
+      final estimatedLabel = row.estimatedTime != null
+          ? _formatClock(row.estimatedTime!)
+          : null;
+      final labelText =
+          (estimatedLabel != null && estimatedLabel != scheduledLabel)
           ? '$routeLabel • $scheduledLabel → $estimatedLabel${_delaySuffix(row)}'
-          : (estimatedLabel != null ? '$routeLabel • $estimatedLabel${_delaySuffix(row)}' : '$routeLabel • $scheduledLabel (programmato)');
+          : (estimatedLabel != null
+                ? '$routeLabel • $estimatedLabel${_delaySuffix(row)}'
+                : '$routeLabel • $scheduledLabel (programmato)');
 
-      final isPast = _sortDepartureTime(row).isBefore(now.subtract(_pastTolerance));
+      final isPast = _sortDepartureTime(
+        row,
+      ).isBefore(now.subtract(_pastTolerance));
 
-      widgets.add(ListTile(
-        title: Text(labelText, style: isPast ? const TextStyle(color: Colors.grey) : null),
-        subtitle: isPast ? const Text('Corsa passata') : Text(row.route?.longName ?? ''),
-                        onTap: () async {
-                          // Highlight the tapped trip and select its route variants so the polyline/stops are shown.
-                          final tripId = row.stopTime.tripId;
-                          final routeId = row.trip?.routeId ?? row.route?.id ?? row.trip?.routeId;
-                          // Fallback highlight position: the stop being inspected (available in this scope)
-                          if (stop != null) {
-                            _highlightedTripPosition = LatLng(stop.lat, stop.lon);
-                          } else {
-                            _highlightedTripPosition = null;
-                          }
-                          _highlightedTripId = tripId;
-                          if (routeId != null) await _selectVariantsForRoute(routeId);
-                          setState(() {});
+      widgets.add(
+        ListTile(
+          title: Text(
+            labelText,
+            style: isPast ? const TextStyle(color: Colors.grey) : null,
+          ),
+          subtitle: isPast
+              ? const Text('Corsa passata')
+              : Text(row.route?.longName ?? ''),
+          onTap: () async {
+            // Highlight the tapped trip and select its route variants so the polyline/stops are shown.
+            final tripId = row.stopTime.tripId;
+            final routeId =
+                row.trip?.routeId ?? row.route?.id ?? row.trip?.routeId;
+            // Fallback highlight position: the stop being inspected (available in this scope)
+            if (stop != null) {
+              _highlightedTripPosition = LatLng(stop.lat, stop.lon);
+            } else {
+              _highlightedTripPosition = null;
+            }
+            _highlightedTripId = tripId;
+            try {
+              _highlightedShapeId = row.trip?.shapeId as String?;
+            } catch (_) {
+              _highlightedShapeId = null;
+            }
+            if (routeId != null) await _selectVariantsForRoute(routeId);
+            setState(() {});
 
-                          // Try to find realtime vehicle for this trip, then move map to it.
-                          GtfsRealtimeVehiclePosition? vehicle;
-                          for (final v in _realtimeSnapshot.vehicles) {
-                            if (v.tripId == tripId) {
-                              vehicle = v;
-                              break;
-                            }
-                          }
-                          if (vehicle != null && vehicle.latitude != null && vehicle.longitude != null) {
-                            final point = LatLng(vehicle.latitude!, vehicle.longitude!);
-                            _highlightedTripPosition = point;
-                            final targetZoom = math.max(_currentZoom, 15.0);
-                            _mapController.move(point, targetZoom);
-                            setState(() {
-                              _currentCenter = point;
-                              _currentZoom = targetZoom;
-                            });
-                            Navigator.of(context).pop();
-                            return;
-                          }
+            // Try to find realtime vehicle for this trip, then move map to it.
+            GtfsRealtimeVehiclePosition? vehicle;
+            for (final v in _realtimeSnapshot.vehicles) {
+              if (v.tripId == tripId) {
+                vehicle = v;
+                break;
+              }
+            }
+            if (vehicle != null &&
+                vehicle.latitude != null &&
+                vehicle.longitude != null) {
+              final point = LatLng(vehicle.latitude!, vehicle.longitude!);
+              _highlightedTripPosition = point;
+              final targetZoom = math.max(_currentZoom, 15.0);
+              _mapController.move(point, targetZoom);
+              setState(() {
+                _currentCenter = point;
+                _currentZoom = targetZoom;
+              });
+              Navigator.of(context).pop();
+              return;
+            }
 
-                          // Fallback: try to match via TripUpdate.vehicle descriptor
-                          GtfsRealtimeVehiclePosition? found;
-                          final tu = tripUpdateByTripId[tripId];
-                          if (tu != null) {
-                            if (tu.vehicleId != null) {
-                              for (final v in _realtimeSnapshot.vehicles) {
-                                if (v.vehicleId != null && v.vehicleId == tu.vehicleId) {
-                                  found = v;
-                                  break;
-                                }
-                              }
-                            }
-                            if (found == null && tu.vehicleLabel != null) {
-                              for (final v in _realtimeSnapshot.vehicles) {
-                                if (v.vehicleLabel != null && v.vehicleLabel == tu.vehicleLabel) {
-                                  found = v;
-                                  break;
-                                }
-                              }
-                            }
-                          }
-                          if (found != null && found.latitude != null && found.longitude != null) {
-                            final point = LatLng(found.latitude!, found.longitude!);
-                            _highlightedTripPosition = point;
-                            final targetZoom = math.max(_currentZoom, 15.0);
-                            _mapController.move(point, targetZoom);
-                            setState(() {
-                              _currentCenter = point;
-                              _currentZoom = targetZoom;
-                            });
-                            Navigator.of(context).pop();
-                            return;
-                          }
+            // Fallback: try to match via TripUpdate.vehicle descriptor
+            GtfsRealtimeVehiclePosition? found;
+            final tu = tripUpdateByTripId[tripId];
+            if (tu != null) {
+              if (tu.vehicleId != null) {
+                for (final v in _realtimeSnapshot.vehicles) {
+                  if (v.vehicleId != null && v.vehicleId == tu.vehicleId) {
+                    found = v;
+                    break;
+                  }
+                }
+              }
+              if (found == null && tu.vehicleLabel != null) {
+                for (final v in _realtimeSnapshot.vehicles) {
+                  if (v.vehicleLabel != null &&
+                      v.vehicleLabel == tu.vehicleLabel) {
+                    found = v;
+                    break;
+                  }
+                }
+              }
+            }
+            if (found != null &&
+                found.latitude != null &&
+                found.longitude != null) {
+              final point = LatLng(found.latitude!, found.longitude!);
+              _highlightedTripPosition = point;
+              final targetZoom = math.max(_currentZoom, 15.0);
+              _mapController.move(point, targetZoom);
+              setState(() {
+                _currentCenter = point;
+                _currentZoom = targetZoom;
+              });
+              Navigator.of(context).pop();
+              return;
+            }
 
-                          ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Posizione del mezzo non disponibile per questa corsa')));
-                        },
-      ));
+            ScaffoldMessenger.of(context).showSnackBar(
+              const SnackBar(
+                content: Text(
+                  'Posizione del mezzo non disponibile per questa corsa',
+                ),
+              ),
+            );
+          },
+        ),
+      );
     }
 
     if (widgets.isEmpty) {
-      widgets.add(Padding(padding: const EdgeInsets.symmetric(vertical: 8), child: Text('Nessuna corsa trovata')));
+      widgets.add(
+        Padding(
+          padding: const EdgeInsets.symmetric(vertical: 8),
+          child: Text('Nessuna corsa trovata'),
+        ),
+      );
     }
     if (_realtimeSnapshot.tripUpdates.isEmpty) {
-      widgets.insert(0, Padding(padding: const EdgeInsets.only(bottom: 8), child: Text('Feed realtime attivo: veicoli visibili, ETA non disponibili su questo endpoint', style: Theme.of(context).textTheme.bodySmall)));
+      widgets.insert(
+        0,
+        Padding(
+          padding: const EdgeInsets.only(bottom: 8),
+          child: Text(
+            'Feed realtime attivo: veicoli visibili, ETA non disponibili su questo endpoint',
+            style: Theme.of(context).textTheme.bodySmall,
+          ),
+        ),
+      );
     }
 
     if (!mounted) return;
     showModalBottomSheet(
       context: context,
-      builder: (ctx) => Padding(
-        padding: const EdgeInsets.all(16.0),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text('Prossime corse', style: Theme.of(context).textTheme.titleLarge),
-            if (_lastRealtimeFetch != null)
-              Padding(
-                padding: const EdgeInsets.only(top: 4.0, bottom: 8.0),
-                child: Text('Realtime aggiornato alle ${_formatClock(_lastRealtimeFetch!)}', style: Theme.of(context).textTheme.bodySmall),
+      isScrollControlled: true,
+      builder: (ctx) => SingleChildScrollView(
+        child: Padding(
+          padding: const EdgeInsets.all(16.0),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                'Prossime corse',
+                style: Theme.of(context).textTheme.titleLarge,
               ),
-            const SizedBox(height: 8),
-            ...widgets,
-          ],
+              if (_lastRealtimeFetch != null)
+                Padding(
+                  padding: const EdgeInsets.only(top: 4.0, bottom: 8.0),
+                  child: Text(
+                    'Realtime aggiornato alle ${_formatClock(_lastRealtimeFetch!)}',
+                    style: Theme.of(context).textTheme.bodySmall,
+                  ),
+                ),
+              const SizedBox(height: 8),
+              ...widgets,
+            ],
+          ),
         ),
       ),
     );
@@ -1379,7 +1937,8 @@ class _MapScreenFixedState extends State<MapScreenFixed> {
     if (tripUpdate != null) {
       GtfsRealtimeStopTimeUpdate? matching;
       for (final update in tripUpdate.stopTimeUpdates) {
-        if (update.stopSequence != null && update.stopSequence == stopTime.stopSequence) {
+        if (update.stopSequence != null &&
+            update.stopSequence == stopTime.stopSequence) {
           matching = update;
           break;
         }
@@ -1391,14 +1950,21 @@ class _MapScreenFixedState extends State<MapScreenFixed> {
       if (matching != null) {
         if (matching.arrivalTime != null) return matching.arrivalTime;
         if (matching.departureTime != null) return matching.departureTime;
-        final delay = matching.arrivalDelaySeconds ?? matching.departureDelaySeconds;
+        final delay =
+            matching.arrivalDelaySeconds ?? matching.departureDelaySeconds;
         if (delay != null) {
-          return _dateTimeFromGtfsSeconds(DateTime.now(), _parseGtfsTime(stopTime.departureTime)).add(Duration(seconds: delay));
+          return _dateTimeFromGtfsSeconds(
+            DateTime.now(),
+            _parseGtfsTime(stopTime.departureTime),
+          ).add(Duration(seconds: delay));
         }
       }
     }
 
-    if (vehicle == null || vehicle.latitude == null || vehicle.longitude == null) return null;
+    if (vehicle == null ||
+        vehicle.latitude == null ||
+        vehicle.longitude == null)
+      return null;
     final shapeId = trip.shapeId as String?;
     if (shapeId == null || shapeId.isEmpty) return null;
     final shapePoints = await _shapePointsForShapeId(shapeId);
@@ -1410,9 +1976,15 @@ class _MapScreenFixedState extends State<MapScreenFixed> {
 
     final vehiclePoint = LatLng(vehicle.latitude!, vehicle.longitude!);
     final stopPoint = LatLng(stopLat, stopLon);
-    final remaining = RealtimeGeometry.remainingDistanceMeters(shapePoints, vehiclePoint, stopPoint);
+    final remaining = RealtimeGeometry.remainingDistanceMeters(
+      shapePoints,
+      vehiclePoint,
+      stopPoint,
+    );
     if (remaining == null || remaining <= 0 || remaining.isNaN) return null;
-    final speed = (vehicle.speedMps != null && vehicle.speedMps! > 0.5) ? vehicle.speedMps! : 7.0;
+    final speed = (vehicle.speedMps != null && vehicle.speedMps! > 0.5)
+        ? vehicle.speedMps!
+        : 7.0;
     final seconds = (remaining / speed).round();
     if (seconds <= 0 || seconds > 3 * 3600) return null;
     return DateTime.now().add(Duration(seconds: seconds));
@@ -1421,13 +1993,110 @@ class _MapScreenFixedState extends State<MapScreenFixed> {
   Future<List<LatLng>?> _shapePointsForShapeId(String shapeId) async {
     final cached = _shapePointsCache[shapeId];
     if (cached != null && cached.isNotEmpty) return cached;
-    final rows = await (_db.select(_db.shapePoints)
-          ..where((s) => s.shapeId.equals(shapeId))
-          ..orderBy([(s) => drift.OrderingTerm(expression: s.sequence)])).get();
+    final rows =
+        await (_db.select(_db.shapePoints)
+              ..where((s) => s.shapeId.equals(shapeId))
+              ..orderBy([(s) => drift.OrderingTerm(expression: s.sequence)]))
+            .get();
     if (rows.isEmpty) return null;
     final points = rows.map((s) => LatLng(s.lat, s.lon)).toList();
     _shapePointsCache[shapeId] = points;
     return points;
+  }
+
+  // Geometry helpers: project a point onto a polyline and extract sublists between
+  // two projected positions. These are simple, fast approximations suitable for
+  // route geometries within a city.
+
+  _ProjectPointResult _projectPointOntoShape(List<LatLng> pts, LatLng p) {
+    if (pts.length < 2)
+      return _ProjectPointResult(null, -1, 0.0, double.infinity);
+    final distance = Distance();
+    double bestDist = double.infinity;
+    LatLng? bestPoint;
+    int bestSeg = -1;
+    double bestT = 0.0;
+
+    for (var i = 0; i < pts.length - 1; i++) {
+      final a = pts[i];
+      final b = pts[i + 1];
+      final ax = a.longitude;
+      final ay = a.latitude;
+      final bx = b.longitude;
+      final by = b.latitude;
+      final px = p.longitude;
+      final py = p.latitude;
+
+      final vx = bx - ax;
+      final vy = by - ay;
+      final wx = px - ax;
+      final wy = py - ay;
+
+      final segLen2 = vx * vx + vy * vy;
+      double t = 0.0;
+      if (segLen2 > 0) {
+        t = ((wx * vx + wy * vy) / segLen2).clamp(0.0, 1.0);
+      }
+      final projLon = ax + t * vx;
+      final projLat = ay + t * vy;
+      final proj = LatLng(projLat, projLon);
+      final d = distance.as(LengthUnit.Meter, p, proj);
+      if (d < bestDist) {
+        bestDist = d;
+        bestPoint = proj;
+        bestSeg = i;
+        bestT = t;
+      }
+    }
+    return _ProjectPointResult(bestPoint, bestSeg, bestT, bestDist);
+  }
+
+  List<LatLng> _sublistBetween(
+    List<LatLng> pts,
+    int startSeg,
+    double startT,
+    int endSeg,
+    double endT,
+  ) {
+    if (pts.length < 2) return <LatLng>[];
+    final startOrder = startSeg + startT;
+    final endOrder = endSeg + endT;
+    if (startOrder > endOrder) {
+      return _sublistBetween(
+        pts,
+        endSeg,
+        endT,
+        startSeg,
+        startT,
+      ).reversed.toList();
+    }
+
+    final result = <LatLng>[];
+    // start interpolated point
+    final sa = pts[startSeg];
+    final sb = pts[startSeg + 1];
+    final startLon = sa.longitude + (sb.longitude - sa.longitude) * startT;
+    final startLat = sa.latitude + (sb.latitude - sa.latitude) * startT;
+    result.add(LatLng(startLat, startLon));
+
+    // intermediate vertices
+    for (var i = startSeg + 1; i <= endSeg; i++) {
+      result.add(pts[i]);
+    }
+
+    // end interpolated point
+    final ea = pts[endSeg];
+    final eb = pts[endSeg + 1];
+    final endLon = ea.longitude + (eb.longitude - ea.longitude) * endT;
+    final endLat = ea.latitude + (eb.latitude - ea.latitude) * endT;
+    final endPoint = LatLng(endLat, endLon);
+    final last = result.isNotEmpty ? result.last : null;
+    if (last == null ||
+        last.latitude != endPoint.latitude ||
+        last.longitude != endPoint.longitude) {
+      result.add(endPoint);
+    }
+    return result;
   }
 
   DateTime _dateTimeFromGtfsSeconds(DateTime baseDate, int seconds) {
@@ -1449,13 +2118,16 @@ class _MapScreenFixedState extends State<MapScreenFixed> {
     return dt;
   }
 
-  DateTime _sortDepartureTime(_DepartureRow row) => row.estimatedTime ?? row.scheduledTime;
+  DateTime _sortDepartureTime(_DepartureRow row) =>
+      row.estimatedTime ?? row.scheduledTime;
 
   String _delaySuffix(_DepartureRow row) {
     if (row.estimatedTime == null) return '';
     final delta = row.estimatedTime!.difference(row.scheduledTime).inMinutes;
     if (delta.abs() < 1) return '';
-    return delta > 0 ? ' (ritardo +$delta min)' : ' (anticipo ${delta.abs()} min)';
+    return delta > 0
+        ? ' (ritardo +$delta min)'
+        : ' (anticipo ${delta.abs()} min)';
   }
 
   String _formatClock(DateTime dt) {
@@ -1475,7 +2147,6 @@ class _MapScreenFixedState extends State<MapScreenFixed> {
       return 0;
     }
   }
-
 }
 
 class _DepartureRow {
@@ -1493,4 +2164,3 @@ class _DepartureRow {
     required this.estimatedTime,
   });
 }
-

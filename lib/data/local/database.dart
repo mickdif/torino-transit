@@ -23,6 +23,10 @@ class Routes extends Table {
   TextColumn get shortName => text()();
   TextColumn get longName => text().nullable()();
   TextColumn get color => text().nullable()();
+  // agency_id used by the feed to mark urbano/extraurbano (U/E)
+  TextColumn get agencyId => text().nullable()();
+  // route_type (GTFS) — 0 typically indicates tram
+  IntColumn get routeType => integer().nullable()();
 
   @override
   Set<Column> get primaryKey => {id};
@@ -62,7 +66,7 @@ class AppDatabase extends _$AppDatabase {
 
   // Increment schemaVersion because we've added new tables
   @override
-  int get schemaVersion => 3;
+  int get schemaVersion => 4;
 
   @override
   MigrationStrategy get migration => MigrationStrategy(
