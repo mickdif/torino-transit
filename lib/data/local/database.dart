@@ -12,6 +12,9 @@ class Stops extends Table {
   TextColumn get name => text()();
   RealColumn get lat => real()();
   RealColumn get lon => real()();
+  // stop_code: the "palina" number printed on the physical stop sign, distinct
+  // from the internal GTFS stop_id — this is what riders actually recognize.
+  TextColumn get code => text().nullable()();
 
   @override
   Set<Column> get primaryKey => {id};
@@ -69,24 +72,27 @@ class AppDatabase extends _$AppDatabase {
 
   // Increment schemaVersion because we've added new tables/columns
   @override
-  int get schemaVersion => 5;
+  int get schemaVersion => 6;
 
   @override
   MigrationStrategy get migration => MigrationStrategy(
-        // When creating the DB from scratch, create all tables
-        onCreate: (m) async {
-          await m.createAll();
-        },
-        // When upgrading schema version, create any new tables/columns
-        onUpgrade: (m, from, to) async {
-          if (from < to) {
-            await m.createAll();
-          }
-          if (from < 5) {
-            await m.addColumn(trips, trips.headsign);
-          }
-        },
-      );
+    // When creating the DB from scratch, create all tables
+    onCreate: (m) async {
+      await m.createAll();
+    },
+    // When upgrading schema version, create any new tables/columns
+    onUpgrade: (m, from, to) async {
+      if (from < to) {
+        await m.createAll();
+      }
+      if (from < 5) {
+        await m.addColumn(trips, trips.headsign);
+      }
+      if (from < 6) {
+        await m.addColumn(stops, stops.code);
+      }
+    },
+  );
 }
 
 LazyDatabase _openConnection() {

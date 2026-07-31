@@ -18,7 +18,11 @@ class GtfsRealtimeSnapshot {
     required this.tripUpdates,
   });
 
-  static const empty = GtfsRealtimeSnapshot(feedTimestamp: null, vehicles: [], tripUpdates: []);
+  static const empty = GtfsRealtimeSnapshot(
+    feedTimestamp: null,
+    vehicles: [],
+    tripUpdates: [],
+  );
 }
 
 GtfsRealtimeSnapshot parseGtfsRealtimeSnapshot(Uint8List decoded) {
@@ -28,7 +32,10 @@ GtfsRealtimeSnapshot parseGtfsRealtimeSnapshot(Uint8List decoded) {
   DateTime? feedTimestamp;
 
   if (message.hasHeader() && message.header.hasTimestamp()) {
-    feedTimestamp = DateTime.fromMillisecondsSinceEpoch(message.header.timestamp.toInt() * 1000, isUtc: true).toLocal();
+    feedTimestamp = DateTime.fromMillisecondsSinceEpoch(
+      message.header.timestamp.toInt() * 1000,
+      isUtc: true,
+    ).toLocal();
   }
 
   for (final entity in message.entity) {
@@ -40,17 +47,32 @@ GtfsRealtimeSnapshot parseGtfsRealtimeSnapshot(Uint8List decoded) {
           tripId: vehicle.hasTrip() ? vehicle.trip.tripId : null,
           routeId: vehicle.hasTrip() ? vehicle.trip.routeId : null,
           serviceDate: vehicle.hasTrip() ? vehicle.trip.startDate : null,
-          vehicleId: vehicle.hasVehicle() && vehicle.vehicle.hasId() ? vehicle.vehicle.id : null,
-          vehicleLabel: vehicle.hasVehicle() && vehicle.vehicle.hasLabel() ? vehicle.vehicle.label : null,
+          vehicleId: vehicle.hasVehicle() && vehicle.vehicle.hasId()
+              ? vehicle.vehicle.id
+              : null,
+          vehicleLabel: vehicle.hasVehicle() && vehicle.vehicle.hasLabel()
+              ? vehicle.vehicle.label
+              : null,
           stopId: vehicle.hasStopId() ? vehicle.stopId : null,
-          currentStopSequence: vehicle.hasCurrentStopSequence() ? vehicle.currentStopSequence : null,
+          currentStopSequence: vehicle.hasCurrentStopSequence()
+              ? vehicle.currentStopSequence
+              : null,
           latitude: vehicle.hasPosition() ? vehicle.position.latitude : null,
           longitude: vehicle.hasPosition() ? vehicle.position.longitude : null,
-          bearing: vehicle.hasPosition() && vehicle.position.hasBearing() ? vehicle.position.bearing : null,
-          speedMps: vehicle.hasPosition() && vehicle.position.hasSpeed() ? vehicle.position.speed : null,
-          currentStatus: vehicle.hasCurrentStatus() ? vehicle.currentStatus.value : null,
+          bearing: vehicle.hasPosition() && vehicle.position.hasBearing()
+              ? vehicle.position.bearing
+              : null,
+          speedMps: vehicle.hasPosition() && vehicle.position.hasSpeed()
+              ? vehicle.position.speed
+              : null,
+          currentStatus: vehicle.hasCurrentStatus()
+              ? vehicle.currentStatus.value
+              : null,
           timestamp: vehicle.hasTimestamp()
-              ? DateTime.fromMillisecondsSinceEpoch(vehicle.timestamp.toInt() * 1000, isUtc: true).toLocal()
+              ? DateTime.fromMillisecondsSinceEpoch(
+                  vehicle.timestamp.toInt() * 1000,
+                  isUtc: true,
+                ).toLocal()
               : null,
         ),
       );
@@ -65,23 +87,41 @@ GtfsRealtimeSnapshot parseGtfsRealtimeSnapshot(Uint8List decoded) {
           routeId: tripUpdate.hasTrip() ? tripUpdate.trip.routeId : null,
           serviceDate: tripUpdate.hasTrip() ? tripUpdate.trip.startDate : null,
           timestamp: tripUpdate.hasTimestamp()
-              ? DateTime.fromMillisecondsSinceEpoch(tripUpdate.timestamp.toInt() * 1000, isUtc: true).toLocal()
+              ? DateTime.fromMillisecondsSinceEpoch(
+                  tripUpdate.timestamp.toInt() * 1000,
+                  isUtc: true,
+                ).toLocal()
               : null,
-          vehicleId: tripUpdate.hasVehicle() && tripUpdate.vehicle.hasId() ? tripUpdate.vehicle.id : null,
-          vehicleLabel: tripUpdate.hasVehicle() && tripUpdate.vehicle.hasLabel() ? tripUpdate.vehicle.label : null,
+          vehicleId: tripUpdate.hasVehicle() && tripUpdate.vehicle.hasId()
+              ? tripUpdate.vehicle.id
+              : null,
+          vehicleLabel: tripUpdate.hasVehicle() && tripUpdate.vehicle.hasLabel()
+              ? tripUpdate.vehicle.label
+              : null,
           stopTimeUpdates: tripUpdate.stopTimeUpdate
               .map(
                 (u) => GtfsRealtimeStopTimeUpdate(
                   stopSequence: u.hasStopSequence() ? u.stopSequence : null,
                   stopId: u.hasStopId() ? u.stopId : null,
                   arrivalTime: u.hasArrival() && u.arrival.hasTime()
-                      ? DateTime.fromMillisecondsSinceEpoch(u.arrival.time.toInt() * 1000, isUtc: true).toLocal()
+                      ? DateTime.fromMillisecondsSinceEpoch(
+                          u.arrival.time.toInt() * 1000,
+                          isUtc: true,
+                        ).toLocal()
                       : null,
                   departureTime: u.hasDeparture() && u.departure.hasTime()
-                      ? DateTime.fromMillisecondsSinceEpoch(u.departure.time.toInt() * 1000, isUtc: true).toLocal()
+                      ? DateTime.fromMillisecondsSinceEpoch(
+                          u.departure.time.toInt() * 1000,
+                          isUtc: true,
+                        ).toLocal()
                       : null,
-                  arrivalDelaySeconds: u.hasArrival() && u.arrival.hasDelay() ? u.arrival.delay : null,
-                  departureDelaySeconds: u.hasDeparture() && u.departure.hasDelay() ? u.departure.delay : null,
+                  arrivalDelaySeconds: u.hasArrival() && u.arrival.hasDelay()
+                      ? u.arrival.delay
+                      : null,
+                  departureDelaySeconds:
+                      u.hasDeparture() && u.departure.hasDelay()
+                      ? u.departure.delay
+                      : null,
                 ),
               )
               .toList(),
@@ -90,7 +130,11 @@ GtfsRealtimeSnapshot parseGtfsRealtimeSnapshot(Uint8List decoded) {
     }
   }
 
-  return GtfsRealtimeSnapshot(feedTimestamp: feedTimestamp, vehicles: vehicles, tripUpdates: tripUpdates);
+  return GtfsRealtimeSnapshot(
+    feedTimestamp: feedTimestamp,
+    vehicles: vehicles,
+    tripUpdates: tripUpdates,
+  );
 }
 
 class GtfsRealtimeVehiclePosition {
@@ -168,18 +212,26 @@ class GtfsRealtimeStopTimeUpdate {
 }
 
 class GtfsRealtimeService {
-  static final Uri defaultFeedUri = Uri.parse('https://percorsieorari.gtt.to.it/das_gtfsrt/vehicle_position.aspx');
-  static final Uri defaultTripUpdateUri = Uri.parse('https://percorsieorari.gtt.to.it/das_gtfsrt/trip_update.aspx');
+  static final Uri defaultFeedUri = Uri.parse(
+    'https://percorsieorari.gtt.to.it/das_gtfsrt/vehicle_position.aspx',
+  );
+  static final Uri defaultTripUpdateUri = Uri.parse(
+    'https://percorsieorari.gtt.to.it/das_gtfsrt/trip_update.aspx',
+  );
 
   final Uri feedUri;
   final Uri tripUpdateFeedUri;
   final Duration timeout;
   final HttpClient _client;
 
-  GtfsRealtimeService({Uri? feedUri, Uri? tripUpdateUri, this.timeout = const Duration(seconds: 20), HttpClient? client})
-      : feedUri = feedUri ?? defaultFeedUri,
-        tripUpdateFeedUri = tripUpdateUri ?? defaultTripUpdateUri,
-        _client = client ?? HttpClient();
+  GtfsRealtimeService({
+    Uri? feedUri,
+    Uri? tripUpdateUri,
+    this.timeout = const Duration(seconds: 20),
+    HttpClient? client,
+  }) : feedUri = feedUri ?? defaultFeedUri,
+       tripUpdateFeedUri = tripUpdateUri ?? defaultTripUpdateUri,
+       _client = client ?? HttpClient();
 
   Future<GtfsRealtimeSnapshot> fetchSnapshot() async {
     final request = await _client.getUrl(feedUri);
@@ -206,7 +258,10 @@ class GtfsRealtimeService {
     request.headers.set(HttpHeaders.userAgentHeader, 'TorinoTransit/1.0');
     final response = await request.close().timeout(timeout);
     if (response.statusCode != HttpStatus.ok) {
-      throw HttpException('GTFS-RT HTTP ${response.statusCode}', uri: tripUpdateFeedUri);
+      throw HttpException(
+        'GTFS-RT HTTP ${response.statusCode}',
+        uri: tripUpdateFeedUri,
+      );
     }
 
     final builder = BytesBuilder(copy: false);
@@ -235,10 +290,15 @@ class GtfsRealtimeService {
       stderr.writeln('Failed fetching trip update feed: $e');
     }
 
-    final timestamp = tripUpdatesSnap.feedTimestamp ?? vehiclesSnap.feedTimestamp;
+    final timestamp =
+        tripUpdatesSnap.feedTimestamp ?? vehiclesSnap.feedTimestamp;
     final vehicles = vehiclesSnap.vehicles;
     final tripUpdates = tripUpdatesSnap.tripUpdates;
-    return GtfsRealtimeSnapshot(feedTimestamp: timestamp, vehicles: vehicles, tripUpdates: tripUpdates);
+    return GtfsRealtimeSnapshot(
+      feedTimestamp: timestamp,
+      vehicles: vehicles,
+      tripUpdates: tripUpdates,
+    );
   }
 
   void close() {
@@ -314,7 +374,10 @@ class GtfsRealtimeParser {
           tripUpdate = _parseTripUpdate(id ?? '', reader.readLengthDelimited());
           break;
         case 4:
-          vehicle = _parseVehiclePosition(id ?? '', reader.readLengthDelimited());
+          vehicle = _parseVehiclePosition(
+            id ?? '',
+            reader.readLengthDelimited(),
+          );
           break;
         default:
           reader.skip(tag.wireType);
@@ -327,7 +390,10 @@ class GtfsRealtimeParser {
     return _FeedEntity(id: id, vehicle: vehicle, tripUpdate: tripUpdate);
   }
 
-  GtfsRealtimeVehiclePosition _parseVehiclePosition(String entityId, Uint8List bytes) {
+  GtfsRealtimeVehiclePosition _parseVehiclePosition(
+    String entityId,
+    Uint8List bytes,
+  ) {
     final reader = _ProtoReader(bytes);
     _TripDescriptor? trip;
     _VehicleDescriptor? vehicle;
@@ -485,7 +551,11 @@ class GtfsRealtimeParser {
       }
     }
 
-    return _TripDescriptor(tripId: tripId, routeId: routeId, startDate: startDate);
+    return _TripDescriptor(
+      tripId: tripId,
+      routeId: routeId,
+      startDate: startDate,
+    );
   }
 
   _VehicleDescriptor _parseVehicleDescriptor(Uint8List bytes) {
@@ -533,7 +603,12 @@ class GtfsRealtimeParser {
           reader.skip(tag.wireType);
       }
     }
-    return _Position(latitude: latitude, longitude: longitude, bearing: bearing, speed: speed);
+    return _Position(
+      latitude: latitude,
+      longitude: longitude,
+      bearing: bearing,
+      speed: speed,
+    );
   }
 
   _TimeEvent _parseTimeEvent(Uint8List bytes) {
@@ -566,14 +641,22 @@ class _FeedEntity {
   final String? id;
   final GtfsRealtimeVehiclePosition? vehicle;
   final GtfsRealtimeTripUpdate? tripUpdate;
-  const _FeedEntity({required this.id, required this.vehicle, required this.tripUpdate});
+  const _FeedEntity({
+    required this.id,
+    required this.vehicle,
+    required this.tripUpdate,
+  });
 }
 
 class _TripDescriptor {
   final String? tripId;
   final String? routeId;
   final String? startDate;
-  const _TripDescriptor({required this.tripId, required this.routeId, required this.startDate});
+  const _TripDescriptor({
+    required this.tripId,
+    required this.routeId,
+    required this.startDate,
+  });
 }
 
 class _VehicleDescriptor {
@@ -587,7 +670,12 @@ class _Position {
   final double? longitude;
   final double? bearing;
   final double? speed;
-  const _Position({required this.latitude, required this.longitude, required this.bearing, required this.speed});
+  const _Position({
+    required this.latitude,
+    required this.longitude,
+    required this.bearing,
+    required this.speed,
+  });
 }
 
 class _TimeEvent {
@@ -674,7 +762,9 @@ class _ProtoReader {
         throw FormatException('Unsupported protobuf wire type: $wireType');
     }
     if (_index > bytes.length) {
-      throw const FormatException('Unexpected end while skipping protobuf field');
+      throw const FormatException(
+        'Unexpected end while skipping protobuf field',
+      );
     }
   }
 }
@@ -688,7 +778,10 @@ Uint8List _maybeDecompress(Uint8List bytes) {
 
 DateTime? _dateTimeFromSeconds(int seconds) {
   if (seconds <= 0) return null;
-  return DateTime.fromMillisecondsSinceEpoch(seconds * 1000, isUtc: true).toLocal();
+  return DateTime.fromMillisecondsSinceEpoch(
+    seconds * 1000,
+    isUtc: true,
+  ).toLocal();
 }
 
 // Utility helpers for vehicle ETA estimation on shapes.
@@ -702,14 +795,26 @@ class RealtimeGeometry {
     final dLon = _degToRad(b.longitude - a.longitude);
     final sinLat = math.sin(dLat / 2);
     final sinLon = math.sin(dLon / 2);
-    final h = sinLat * sinLat + math.cos(lat1) * math.cos(lat2) * sinLon * sinLon;
+    final h =
+        sinLat * sinLat + math.cos(lat1) * math.cos(lat2) * sinLon * sinLon;
     return 2 * _earthRadiusMeters * math.asin(math.min(1.0, math.sqrt(h)));
   }
 
-  static ProjectionResult projectDistanceAlongPolyline(List<LatLng> polyline, LatLng point) {
-    if (polyline.length < 2) return const ProjectionResult(distanceAlongMeters: 0, distanceToPolylineMeters: double.infinity);
-    final refLat = polyline.map((p) => p.latitude).reduce((a, b) => a + b) / polyline.length;
-    final refLon = polyline.map((p) => p.longitude).reduce((a, b) => a + b) / polyline.length;
+  static ProjectionResult projectDistanceAlongPolyline(
+    List<LatLng> polyline,
+    LatLng point,
+  ) {
+    if (polyline.length < 2)
+      return const ProjectionResult(
+        distanceAlongMeters: 0,
+        distanceToPolylineMeters: double.infinity,
+      );
+    final refLat =
+        polyline.map((p) => p.latitude).reduce((a, b) => a + b) /
+        polyline.length;
+    final refLon =
+        polyline.map((p) => p.longitude).reduce((a, b) => a + b) /
+        polyline.length;
     final ref = _LocalProjection(refLat: refLat, refLon: refLon);
 
     final pointXY = ref.toXY(point);
@@ -723,10 +828,17 @@ class RealtimeGeometry {
       final dx = b.x - a.x;
       final dy = b.y - a.y;
       final segLen2 = dx * dx + dy * dy;
-      final t = segLen2 == 0 ? 0.0 : (((pointXY.x - a.x) * dx + (pointXY.y - a.y) * dy) / segLen2).clamp(0.0, 1.0);
+      final t = segLen2 == 0
+          ? 0.0
+          : (((pointXY.x - a.x) * dx + (pointXY.y - a.y) * dy) / segLen2).clamp(
+              0.0,
+              1.0,
+            );
       final projX = a.x + t * dx;
       final projY = a.y + t * dy;
-      final dist = math.sqrt(math.pow(pointXY.x - projX, 2) + math.pow(pointXY.y - projY, 2));
+      final dist = math.sqrt(
+        math.pow(pointXY.x - projX, 2) + math.pow(pointXY.y - projY, 2),
+      );
       final segLen = math.sqrt(segLen2);
       if (dist < bestDistance) {
         bestDistance = dist;
@@ -735,14 +847,23 @@ class RealtimeGeometry {
       cumulative += segLen;
     }
 
-    return ProjectionResult(distanceAlongMeters: bestAlong, distanceToPolylineMeters: bestDistance);
+    return ProjectionResult(
+      distanceAlongMeters: bestAlong,
+      distanceToPolylineMeters: bestDistance,
+    );
   }
 
-  static double? remainingDistanceMeters(List<LatLng> polyline, LatLng from, LatLng to) {
+  static double? remainingDistanceMeters(
+    List<LatLng> polyline,
+    LatLng from,
+    LatLng to,
+  ) {
     if (polyline.length < 2) return null;
     final fromProj = projectDistanceAlongPolyline(polyline, from);
     final toProj = projectDistanceAlongPolyline(polyline, to);
-    if (fromProj.distanceToPolylineMeters.isInfinite || toProj.distanceToPolylineMeters.isInfinite) return null;
+    if (fromProj.distanceToPolylineMeters.isInfinite ||
+        toProj.distanceToPolylineMeters.isInfinite)
+      return null;
     return toProj.distanceAlongMeters - fromProj.distanceAlongMeters;
   }
 
@@ -752,7 +873,10 @@ class RealtimeGeometry {
 class ProjectionResult {
   final double distanceAlongMeters;
   final double distanceToPolylineMeters;
-  const ProjectionResult({required this.distanceAlongMeters, required this.distanceToPolylineMeters});
+  const ProjectionResult({
+    required this.distanceAlongMeters,
+    required this.distanceToPolylineMeters,
+  });
 }
 
 class _LocalProjection {
@@ -775,6 +899,3 @@ class _XY {
   final double y;
   const _XY({required this.x, required this.y});
 }
-
-
-
