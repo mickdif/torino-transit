@@ -683,6 +683,189 @@ class _MapScreenFixedState extends State<MapScreenFixed> {
     return groups;
   }
 
+  // Aggregates a line group's variants across every route that shares its
+  // short_name (respecting the agency/night/date filters), one entry per
+  // distinct service+shape+label combination. Shared by the line grid chip
+  // (to compute its selection state/color) and its per-line detail sheet.
+  List<Map<String, dynamic>> _aggregatedVariantsForGroup(RouteGroup group) {
+    final Map<String, Map<String, dynamic>> aggregated = {};
+    for (final r in group.routes) {
+      if (!_routeMatchesFilters(r)) continue;
+      final routeId = r.id as String;
+      final variants = (_routeVariants[routeId] ?? []).where(
+        _variantMatchesDateFilter,
+      );
+      for (final v in variants) {
+        final agKey = '${v.serviceId ?? ''}|${v.shapeId ?? ''}|${v.label}';
+        final entry = aggregated.putIfAbsent(
+          agKey,
+          () => {
+            'label': v.label,
+            'routeIds': <String>{},
+            'variantKeys': <String>{},
+            'shapeId': v.shapeId,
+            'serviceId': v.serviceId,
+          },
+        );
+        (entry['routeIds'] as Set<String>).add(routeId);
+        (entry['variantKeys'] as Set<String>).add(v.key);
+      }
+    }
+    return aggregated.entries.map((e) => e.value).toList();
+  }
+
+  // A single tappable circle in the line grid: colored by category, showing
+  // the line number. Tap selects/clears all its variants in one go (the
+  // common case — most users don't care which capolinea, just the line);
+  // long-press opens a small sheet to pick a single direction manually.
+  Widget _buildLineChip({
+    required RouteGroup group,
+    required List<Map<String, dynamic>> agList,
+    required StateSetter setModalState,
+  }) {
+    final allVariantKeysForLine = <String>{
+      for (final entry in agList) ...(entry['variantKeys'] as Set<String>),
+    };
+    final selectedCount = allVariantKeysForLine
+        .where((k) => _selectedVariantKeys.contains(k))
+        .length;
+    // true = fully selected, false = none selected, null = some but not all.
+    final bool? state = selectedCount == 0
+        ? false
+        : selectedCount == allVariantKeysForLine.length
+        ? true
+        : null;
+
+    dynamic route;
+    for (final r in group.routes) {
+      if (_routeMatchesFilters(r)) {
+        route = r;
+        break;
+      }
+    }
+    final isNight = route != null ? _routeIsNight(route) : false;
+    final color = isNight ? _nightLineFillColor : _colorForRoute(route);
+
+    return GestureDetector(
+      onTap: () async {
+        await _setVariantsSelected(allVariantKeysForLine, state != true);
+        setModalState(() {});
+      },
+      onLongPress: () => _openLineVariantSheet(group, agList, setModalState),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Container(
+            width: 56,
+            height: 56,
+            decoration: BoxDecoration(
+              shape: BoxShape.circle,
+              color: color,
+              // The border marks night lines (a fixed attribute), separate
+              // from selection state, which the icon below already conveys.
+              border: isNight
+                  ? Border.all(color: _nightLineBorderColor, width: 3)
+                  : null,
+            ),
+            alignment: Alignment.center,
+            child: Text(
+              group.shortName,
+              textAlign: TextAlign.center,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(
+                color: Colors.white,
+                fontWeight: FontWeight.bold,
+                fontSize: 13,
+              ),
+            ),
+          ),
+          const SizedBox(height: 2),
+          if (state == true)
+            Icon(Icons.check_circle, size: 14, color: Colors.green.shade700)
+          else if (state == null)
+            Icon(Icons.remove_circle, size: 14, color: Colors.orange.shade700)
+          else
+            const SizedBox(height: 14),
+        ],
+      ),
+    );
+  }
+
+  // Small sheet listing a single line's variants (directions/capolinea) for
+  // manual per-direction selection — reached via long-press on its chip,
+  // since the chip's tap already covers the common "select the whole line" case.
+  Future<void> _openLineVariantSheet(
+    RouteGroup group,
+    List<Map<String, dynamic>> agList,
+    StateSetter parentSetModalState,
+  ) async {
+    if (!mounted) return;
+    await showModalBottomSheet(
+      context: context,
+      isScrollControlled: true,
+      builder: (ctx) {
+        return StatefulBuilder(
+          builder: (ctx2, setSheetState) {
+            return SafeArea(
+              child: Padding(
+                padding: const EdgeInsets.all(16),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        Expanded(
+                          child: Text(
+                            group.longName != null
+                                ? '${group.shortName} - ${group.longName}'
+                                : group.shortName,
+                            style: Theme.of(ctx2).textTheme.titleMedium,
+                          ),
+                        ),
+                        IconButton(
+                          icon: const Icon(Icons.close),
+                          onPressed: () => Navigator.of(ctx2).pop(),
+                        ),
+                      ],
+                    ),
+                    Flexible(
+                      child: SingleChildScrollView(
+                        child: Column(
+                          children: agList.map((entry) {
+                            final label = entry['label'] as String;
+                            final variantKeys =
+                                (entry['variantKeys'] as Set<String>).toList();
+                            final isSelected = variantKeys.any(
+                              (k) => _selectedVariantKeys.contains(k),
+                            );
+                            return CheckboxListTile(
+                              value: isSelected,
+                              onChanged: (val) async {
+                                await _setVariantsSelected(
+                                  variantKeys,
+                                  val == true,
+                                );
+                                setSheetState(() {});
+                                parentSetModalState(() {});
+                              },
+                              title: Text(label),
+                            );
+                          }).toList(),
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            );
+          },
+        );
+      },
+    );
+  }
+
   // Line groups that currently have at least one selected variant, with the
   // set of their selected variant keys and a display color — drives the
   // "selected lines" chip strip in the picker so they can be spotted/cleared
@@ -881,6 +1064,12 @@ class _MapScreenFixedState extends State<MapScreenFixed> {
     if (_onlyNightLines && !_routeIsNight(route)) return false;
     return true;
   }
+
+  // Shared "night" palette — used by both the night-line chips and the
+  // moon filter toggle so the two read as the same visual language: a
+  // midnight-blue fill with a moon-yellow border/icon.
+  static const Color _nightLineFillColor = Color(0xFF191970); // midnight blue
+  static final Color _nightLineBorderColor = Colors.amber.shade600;
 
   // Color by category, used for the vehicle icon, the drawn route line and its
   // number label: metro red, urban tram green, urban bus blue, extraurbano
@@ -1692,11 +1881,26 @@ class _MapScreenFixedState extends State<MapScreenFixed> {
                                 tooltip: _onlyNightLines
                                     ? 'Mostra tutte le linee'
                                     : 'Solo linee notturne',
-                                icon: Icon(
-                                  Icons.nightlight_round,
-                                  color: _onlyNightLines
-                                      ? Theme.of(context).colorScheme.primary
-                                      : null,
+                                icon: Container(
+                                  padding: const EdgeInsets.all(4),
+                                  decoration: BoxDecoration(
+                                    shape: BoxShape.circle,
+                                    color: _onlyNightLines
+                                        ? _nightLineFillColor
+                                        : null,
+                                    border: _onlyNightLines
+                                        ? Border.all(
+                                            color: _nightLineBorderColor,
+                                            width: 2,
+                                          )
+                                        : null,
+                                  ),
+                                  child: Icon(
+                                    Icons.nightlight_round,
+                                    color: _onlyNightLines
+                                        ? _nightLineBorderColor
+                                        : null,
+                                  ),
                                 ),
                                 onPressed: () {
                                   _onlyNightLines = !_onlyNightLines;
@@ -1923,175 +2127,45 @@ class _MapScreenFixedState extends State<MapScreenFixed> {
                                   return short.contains(_routeSearchQuery) ||
                                       long.contains(_routeSearchQuery);
                                 }).toList();
-                          return ListView.builder(
+                          // Pre-aggregate once so groups with nothing matching
+                          // the current filters are skipped entirely instead
+                          // of leaving gaps in the grid.
+                          final allChipEntries = visibleGroups
+                              .map(
+                                (g) => (
+                                  group: g,
+                                  agList: _aggregatedVariantsForGroup(g),
+                                ),
+                              )
+                              .where((e) => e.agList.isNotEmpty)
+                              .toList();
+                          // Metro first — it's the flagship line — then
+                          // everything else in its existing numeric/alpha order.
+                          final chipEntries = [
+                            ...allChipEntries.where(
+                              (e) => e.group.routes.any(_routeIsMetro),
+                            ),
+                            ...allChipEntries.where(
+                              (e) => !e.group.routes.any(_routeIsMetro),
+                            ),
+                          ];
+                          return GridView.builder(
                             controller: scrollController,
-                            itemCount: visibleGroups.length,
+                            padding: const EdgeInsets.all(12),
+                            gridDelegate:
+                                const SliverGridDelegateWithMaxCrossAxisExtent(
+                                  maxCrossAxisExtent: 76,
+                                  mainAxisSpacing: 12,
+                                  crossAxisSpacing: 12,
+                                  childAspectRatio: 0.8,
+                                ),
+                            itemCount: chipEntries.length,
                             itemBuilder: (context, index) {
-                              final group = visibleGroups[index];
-                              final groupRoutes = group.routes;
-                              final groupKey = group.shortName;
-
-                              // Aggregate variants across all routeIds that share the same shortName
-                              final Map<String, Map<String, dynamic>>
-                              aggregated = {};
-                              for (final r in groupRoutes) {
-                                // Apply the agency + "solo notturne" filters
-                                if (!_routeMatchesFilters(r)) continue;
-                                final routeId = r.id as String;
-                                final variants = (_routeVariants[routeId] ?? [])
-                                    .where(_variantMatchesDateFilter);
-                                for (final v in variants) {
-                                  final agKey =
-                                      '${v.serviceId ?? ''}|${v.shapeId ?? ''}|${v.label}';
-                                  final entry = aggregated.putIfAbsent(
-                                    agKey,
-                                    () => {
-                                      'label': v.label,
-                                      'routeIds': <String>{},
-                                      'variantKeys': <String>{},
-                                      'shapeId': v.shapeId,
-                                      'serviceId': v.serviceId,
-                                    },
-                                  );
-                                  (entry['routeIds'] as Set<String>).add(
-                                    routeId,
-                                  );
-                                  (entry['variantKeys'] as Set<String>).add(
-                                    v.key,
-                                  );
-                                }
-                              }
-
-                              final agList = aggregated.entries
-                                  .map((e) => e.value)
-                                  .toList();
-                              if (agList.isEmpty) {
-                                return const SizedBox.shrink();
-                              }
-
-                              // Every variant key shown for this line — which
-                              // is already just the active ones when "Solo
-                              // attive" is on, or all of them (active and
-                              // not) when it's off — across every direction/
-                              // capolinea. One tap on the leading checkbox
-                              // selects them all, so the user doesn't need to
-                              // know or care how the line splits by
-                              // direction; expanding the tile still allows
-                              // picking a single one.
-                              final allVariantKeysForLine = <String>{
-                                for (final entry in agList)
-                                  ...(entry['variantKeys'] as Set<String>),
-                              };
-                              final selectedCount = allVariantKeysForLine
-                                  .where(
-                                    (k) => _selectedVariantKeys.contains(k),
-                                  )
-                                  .length;
-                              final bool? lineSelectionState =
-                                  allVariantKeysForLine.isEmpty ||
-                                      selectedCount == 0
-                                  ? false
-                                  : selectedCount ==
-                                        allVariantKeysForLine.length
-                                  ? true
-                                  : null;
-
-                              return ExpansionTile(
-                                leading: Checkbox(
-                                  tristate: true,
-                                  value: lineSelectionState,
-                                  onChanged: allVariantKeysForLine.isEmpty
-                                      ? null
-                                      : (_) async {
-                                          await _setVariantsSelected(
-                                            allVariantKeysForLine,
-                                            lineSelectionState != true,
-                                          );
-                                          setModalState(() {});
-                                        },
-                                ),
-                                title: Text(
-                                  group.longName != null
-                                      ? '${group.shortName} - ${group.longName}'
-                                      : group.shortName,
-                                ),
-                                children: agList.map((entry) {
-                                  final label = entry['label'] as String;
-                                  final variantKeys =
-                                      (entry['variantKeys'] as Set<String>)
-                                          .toList();
-                                  final routeIds =
-                                      (entry['routeIds'] as Set<String>)
-                                          .toList();
-                                  final isSelected = variantKeys.any(
-                                    (k) => _selectedVariantKeys.contains(k),
-                                  );
-
-                                  // Same category color as the map (bus/tram/metro/agency),
-                                  // based on the first route in the aggregated set.
-                                  dynamic route;
-                                  if (routeIds.isNotEmpty) {
-                                    route = _routes.firstWhere(
-                                      (r) => r.id == routeIds.first,
-                                    );
-                                  }
-                                  final color = _colorForRoute(route);
-                                  final bool isTram = route != null
-                                      ? _routeIsTram(route)
-                                      : false;
-
-                                  return CheckboxListTile(
-                                    value: isSelected,
-                                    onChanged: (val) async {
-                                      await _setVariantsSelected(
-                                        variantKeys,
-                                        val == true,
-                                      );
-                                      setModalState(() {});
-                                    },
-                                    title: Text(label),
-                                    secondary: Column(
-                                      mainAxisSize: MainAxisSize.min,
-                                      children: [
-                                        CircleAvatar(
-                                          backgroundColor: color,
-                                          child: Text(
-                                            groupKey,
-                                            style: const TextStyle(
-                                              color: Colors.white,
-                                              fontSize: 12,
-                                            ),
-                                          ),
-                                        ),
-                                        if (isTram)
-                                          Padding(
-                                            padding: const EdgeInsets.only(
-                                              top: 4.0,
-                                            ),
-                                            child: Container(
-                                              padding:
-                                                  const EdgeInsets.symmetric(
-                                                    horizontal: 6.0,
-                                                    vertical: 2.0,
-                                                  ),
-                                              decoration: BoxDecoration(
-                                                color: Colors.grey.shade200,
-                                                borderRadius:
-                                                    BorderRadius.circular(8.0),
-                                              ),
-                                              child: const Text(
-                                                'tram',
-                                                style: TextStyle(
-                                                  fontSize: 10,
-                                                  color: Colors.black87,
-                                                ),
-                                              ),
-                                            ),
-                                          ),
-                                      ],
-                                    ),
-                                  );
-                                }).toList(),
+                              final entry = chipEntries[index];
+                              return _buildLineChip(
+                                group: entry.group,
+                                agList: entry.agList,
+                                setModalState: setModalState,
                               );
                             },
                           );
