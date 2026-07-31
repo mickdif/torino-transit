@@ -15,7 +15,9 @@ class GtfsServiceCalendar {
     final exceptions = <String, Map<String, int>>{};
 
     final calendarRaw = await rootBundle.loadString(calendarAssetPath);
-    final calendarRows = const CsvToListConverter(eol: '\n').convert(calendarRaw);
+    final calendarRows = const CsvToListConverter(
+      eol: '\n',
+    ).convert(calendarRaw);
     for (final row in calendarRows.skip(1)) {
       if (row.isEmpty) continue;
       try {
@@ -46,7 +48,8 @@ class GtfsServiceCalendar {
           final serviceId = row[0].toString();
           final dateKey = row[1].toString();
           final exceptionType = int.tryParse(row[2].toString()) ?? 0;
-          exceptions.putIfAbsent(serviceId, () => <String, int>{})[dateKey] = exceptionType;
+          exceptions.putIfAbsent(serviceId, () => <String, int>{})[dateKey] =
+              exceptionType;
         } catch (_) {
           // skip malformed exception row
         }
@@ -113,21 +116,51 @@ class GtfsServiceCalendar {
     final rule = _rules[serviceId];
     if (rule == null) return serviceId;
 
-    final weekdays = [rule.monday, rule.tuesday, rule.wednesday, rule.thursday, rule.friday];
+    final weekdays = [
+      rule.monday,
+      rule.tuesday,
+      rule.wednesday,
+      rule.thursday,
+      rule.friday,
+    ];
     final hasWeekdays = weekdays.any((v) => v);
     final hasWeekend = rule.saturday || rule.sunday;
 
-    if (rule.monday && rule.tuesday && rule.wednesday && rule.thursday && rule.friday && !rule.saturday && !rule.sunday) {
+    if (rule.monday &&
+        rule.tuesday &&
+        rule.wednesday &&
+        rule.thursday &&
+        rule.friday &&
+        !rule.saturday &&
+        !rule.sunday) {
       return 'feriale';
     }
-    if (!rule.monday && !rule.tuesday && !rule.wednesday && !rule.thursday && !rule.friday && rule.saturday && !rule.sunday) {
+    if (!rule.monday &&
+        !rule.tuesday &&
+        !rule.wednesday &&
+        !rule.thursday &&
+        !rule.friday &&
+        rule.saturday &&
+        !rule.sunday) {
       return 'sabato';
     }
-    if (!rule.monday && !rule.tuesday && !rule.wednesday && !rule.thursday && !rule.friday && !rule.saturday && rule.sunday) {
+    if (!rule.monday &&
+        !rule.tuesday &&
+        !rule.wednesday &&
+        !rule.thursday &&
+        !rule.friday &&
+        !rule.saturday &&
+        rule.sunday) {
       return 'festivo';
     }
     if (hasWeekdays && hasWeekend) return 'misto';
-    if (rule.monday && rule.tuesday && rule.wednesday && rule.thursday && rule.friday && rule.saturday && rule.sunday) {
+    if (rule.monday &&
+        rule.tuesday &&
+        rule.wednesday &&
+        rule.thursday &&
+        rule.friday &&
+        rule.saturday &&
+        rule.sunday) {
       return 'tutti i giorni';
     }
     return serviceId;
@@ -174,4 +207,3 @@ DateTime _parseYmd(String yyyymmdd) {
 
 String _yyyymmdd(DateTime date) =>
     '${date.year.toString().padLeft(4, '0')}${date.month.toString().padLeft(2, '0')}${date.day.toString().padLeft(2, '0')}';
-

@@ -100,12 +100,11 @@ class _MapScreenFixedState extends State<MapScreenFixed> {
   // Zoom threshold above which stop markers are shown
   final double _stopsZoomThreshold = 15.0;
 
-  // When true, stop markers render as badges listing the short names of the
-  // routes serving them (filtered by _activeRouteFilter) instead of a plain pin.
-  bool _showStopRouteBadges = false;
-  // stopId -> sorted route short names serving it, refreshed whenever stop
-  // markers are (re)loaded while _showStopRouteBadges is enabled.
-  Map<String, List<String>> _stopRouteNames = {};
+  // When true, stop markers render as badges showing the stop's code (the
+  // "palina" number on the physical sign) instead of a plain pin.
+  bool _showStopCodeBadges = false;
+  // Whether real-time vehicle positions are drawn on the map.
+  bool _showLiveVehicles = true;
 
   GtfsServiceCalendar? _serviceCalendar;
   // Active filter for which routes should be shown in the selector / used when
@@ -212,6 +211,10 @@ class _MapScreenFixedState extends State<MapScreenFixed> {
                 Builder(
                   builder: (_) {
                     final polylines = <Polyline>[];
+                    final labelMarkers = <Marker>[];
+                    // Only break the line into labeled segments when zoomed in
+                    // enough to read them; otherwise draw it solid as before.
+                    final showLineLabels = _currentZoom >= _stopsZoomThreshold;
                     for (final e in _variantPointsMap.entries.where(
                       (e) => _selectedVariantKeys.contains(e.key),
                     )) {
@@ -222,6 +225,9 @@ class _MapScreenFixedState extends State<MapScreenFixed> {
 
                       // If this variant corresponds to the highlighted shape, try to split
                       final variant = _variantsByKey[variantKey];
+                      final route = variant != null
+                          ? _routeById(variant.routeId)
+                          : null;
                       final shapeId = variant?.shapeId;
                       if (shapeId != null &&
                           _highlightedShapeId != null &&
@@ -283,16 +289,52 @@ class _MapScreenFixedState extends State<MapScreenFixed> {
                         }
                       }
 
-                      // Default: draw full polyline
-                      polylines.add(
-                        Polyline(
-                          points: pts,
-                          strokeWidth: 4.0,
-                          color: baseColor,
-                        ),
-                      );
+                      // Default: draw the polyline, periodically interrupted by
+                      // just the line number so identity isn't lost — this is
+                      // the only place route number is now shown once a stop's
+                      // badge is switched to its palina code instead.
+                      final number = route?.shortName ?? variant?.routeId ?? '';
+                      if (showLineLabels &&
+                          number.isNotEmpty &&
+                          pts.length >= 2) {
+                        final split = _splitPolylineForLabels(pts);
+                        for (final segment in split.segments) {
+                          if (segment.length >= 2) {
+                            polylines.add(
+                              Polyline(
+                                points: segment,
+                                strokeWidth: 4.0,
+                                color: baseColor,
+                              ),
+                            );
+                          }
+                        }
+                        for (final labelPoint in split.labelPoints) {
+                          labelMarkers.add(
+                            _buildRouteNumberLabelMarker(
+                              labelPoint,
+                              number,
+                              baseColor,
+                            ),
+                          );
+                        }
+                      } else {
+                        polylines.add(
+                          Polyline(
+                            points: pts,
+                            strokeWidth: 4.0,
+                            color: baseColor,
+                          ),
+                        );
+                      }
                     }
-                    return PolylineLayer(polylines: polylines);
+                    return Stack(
+                      children: [
+                        PolylineLayer(polylines: polylines),
+                        if (labelMarkers.isNotEmpty)
+                          MarkerLayer(markers: labelMarkers),
+                      ],
+                    );
                   },
                 ),
 
@@ -308,13 +350,14 @@ class _MapScreenFixedState extends State<MapScreenFixed> {
 
               // Vehicles (including the highlighted trip's red arrow) painted last
               // so they stay on top of stop pins/badges instead of being hidden under them.
-              Builder(
-                builder: (_) {
-                  final vehicleMarkers = _buildVehicleMarkers();
-                  if (vehicleMarkers.isEmpty) return const SizedBox.shrink();
-                  return MarkerLayer(markers: vehicleMarkers);
-                },
-              ),
+              if (_showLiveVehicles)
+                Builder(
+                  builder: (_) {
+                    final vehicleMarkers = _buildVehicleMarkers();
+                    if (vehicleMarkers.isEmpty) return const SizedBox.shrink();
+                    return MarkerLayer(markers: vehicleMarkers);
+                  },
+                ),
             ],
           ),
 
@@ -387,21 +430,41 @@ class _MapScreenFixedState extends State<MapScreenFixed> {
             ),
           ),
 
-          // Button to toggle showing which routes serve each visible stop
+          // Button to toggle showing each visible stop's palina/code number
           Positioned(
             left: 12,
             top: 132,
             child: FloatingActionButton(
-              heroTag: 'stop_route_badges',
+              heroTag: 'stop_code_badges',
               mini: true,
-              backgroundColor: _showStopRouteBadges
+              backgroundColor: _showStopCodeBadges
                   ? Theme.of(context).colorScheme.primary
                   : null,
-              foregroundColor: _showStopRouteBadges
+              foregroundColor: _showStopCodeBadges
                   ? Theme.of(context).colorScheme.onPrimary
                   : null,
-              onPressed: _toggleStopRouteBadges,
-              child: const Icon(Icons.route),
+              onPressed: _toggleStopCodeBadges,
+              child: const Icon(Icons.confirmation_number_outlined),
+            ),
+          ),
+
+          // Button to toggle showing live vehicle positions on the map
+          Positioned(
+            left: 12,
+            top: 192,
+            child: FloatingActionButton(
+              heroTag: 'live_vehicles',
+              mini: true,
+              backgroundColor: _showLiveVehicles
+                  ? Theme.of(context).colorScheme.primary
+                  : null,
+              foregroundColor: _showLiveVehicles
+                  ? Theme.of(context).colorScheme.onPrimary
+                  : null,
+              onPressed: () => setState(() {
+                _showLiveVehicles = !_showLiveVehicles;
+              }),
+              child: const Icon(Icons.sensors),
             ),
           ),
 
@@ -651,7 +714,8 @@ class _MapScreenFixedState extends State<MapScreenFixed> {
       final points = shapeRows.map((s) => LatLng(s.lat, s.lon)).toList();
       _variantPointsMap[v.key] = points;
       _shapePointsCache[v.shapeId!] = points;
-      // color per variant: try route color first
+      // Color the drawn line by category (bus/tram/metro/agency) instead of
+      // the GTFS route.color, so it matches the vehicle icon on the map.
       dynamic route;
       for (final r in _routes) {
         if (r.id == v.routeId) {
@@ -659,29 +723,14 @@ class _MapScreenFixedState extends State<MapScreenFixed> {
           break;
         }
       }
-      final color = _parseColor(route?.color as String?, _variantColors.length);
+      final color = _colorForRoute(route);
       _variantColors[v.key] = color;
       if (mounted) setState(() {});
-      _fitToSelectedVariants();
+      // Deliberately not re-fitting/centering the map to the selected line:
+      // the app is meant to show what's around the user's current view, so
+      // selecting a line must never move or zoom the map.
     } catch (e) {
       debugPrint('Failed loading variant shape ${v.key}: $e');
-    }
-  }
-
-  void _fitToSelectedVariants() {
-    final allPoints = _variantPointsMap.entries
-        .where((e) => _selectedVariantKeys.contains(e.key))
-        .expand((e) => e.value)
-        .toList();
-    if (allPoints.isEmpty) return;
-    try {
-      final bounds = LatLngBounds.fromPoints(allPoints);
-      _mapController.fitBounds(
-        bounds,
-        options: FitBoundsOptions(padding: EdgeInsets.all(40)),
-      );
-    } catch (e) {
-      debugPrint('fitBounds failed: $e');
     }
   }
 
@@ -730,6 +779,32 @@ class _MapScreenFixedState extends State<MapScreenFixed> {
     }
   }
 
+  // GTFS route_type: 0 = tram, 1 = metro/subway (see routes.txt, e.g. "METROU").
+  bool _routeIsMetro(dynamic r) {
+    try {
+      final rt = r.routeType;
+      if (rt == null) return false;
+      if (rt is int) return rt == 1;
+      return rt.toString() == '1';
+    } catch (_) {
+      return false;
+    }
+  }
+
+  // Color by category, used for the vehicle icon, the drawn route line and its
+  // number label: metro red, urban tram green, urban bus blue, extraurbano
+  // orange, anything else (e.g. ferroviario/turistici) purple.
+  Color _colorForRoute(dynamic route) {
+    if (route == null) return Colors.blue;
+    if (_routeIsMetro(route)) return Colors.red;
+    final agencyId = (route.agencyId ?? '').toString();
+    if (agencyId == 'E') return Colors.orange;
+    if (agencyId == 'U') {
+      return _routeIsTram(route) ? Colors.green : Colors.blue;
+    }
+    return Colors.purple;
+  }
+
   Set<String> _selectedRouteIds() {
     final ids = <String>{};
     for (final key in _selectedVariantKeys) {
@@ -753,7 +828,7 @@ class _MapScreenFixedState extends State<MapScreenFixed> {
       if (lat == null || lon == null) continue;
 
       final route = _routeById(routeId);
-      final color = _routeIsTram(route) ? Colors.green : Colors.blue;
+      final color = _colorForRoute(route);
       final label =
           (route?.shortName ??
                   vehicle.vehicleLabel ??
@@ -881,15 +956,12 @@ class _MapScreenFixedState extends State<MapScreenFixed> {
         // ignore if bounds not available
       }
 
-      if (_showStopRouteBadges) {
-        await _loadRouteNamesForStops(stops.map((s) => s.id).toList());
-      }
-
       final markers = <Marker>[];
       for (final stop in stops) {
         markers.add(
           _buildStopMarker(
             stopId: stop.id,
+            stopCode: stop.code,
             lat: stop.lat,
             lon: stop.lon,
             pinColor: Colors.red,
@@ -908,24 +980,21 @@ class _MapScreenFixedState extends State<MapScreenFixed> {
     }
   }
 
-  // Builds either a plain pin or, when _showStopRouteBadges is on and route
-  // names were fetched for this stop, a compact badge listing them (capped to
-  // 3 + "+N" so hub stops with many lines stay readable).
+  // Builds either a plain pin or, when _showStopCodeBadges is on, a compact
+  // badge showing the stop's palina code (falls back to the plain pin if the
+  // stop has no code).
   Marker _buildStopMarker({
     required String stopId,
+    required String? stopCode,
     required double lat,
     required double lon,
     required Color pinColor,
     required VoidCallback onTap,
   }) {
-    final routeNames = _stopRouteNames[stopId];
-    if (_showStopRouteBadges && routeNames != null && routeNames.isNotEmpty) {
-      final shown = routeNames.take(3).join(' ');
-      final extra = routeNames.length > 3 ? ' +${routeNames.length - 3}' : '';
-      final label = '$shown$extra';
-      // Size the badge to the label instead of truncating it — route codes
-      // are short, so this stays compact while still showing everything.
-      final width = (label.length * 7.0 + 16).clamp(32.0, 110.0);
+    if (_showStopCodeBadges && stopCode != null && stopCode.isNotEmpty) {
+      // Size the badge to the code instead of truncating it — palina codes
+      // are short, so this stays compact while still showing the whole thing.
+      final width = (stopCode.length * 7.0 + 16).clamp(28.0, 60.0);
       return Marker(
         width: width,
         height: 24,
@@ -941,7 +1010,7 @@ class _MapScreenFixedState extends State<MapScreenFixed> {
               border: Border.all(color: Colors.white, width: 1.5),
             ),
             child: Text(
-              label,
+              stopCode,
               maxLines: 1,
               overflow: TextOverflow.visible,
               style: const TextStyle(
@@ -965,60 +1034,11 @@ class _MapScreenFixedState extends State<MapScreenFixed> {
     );
   }
 
-  // Aggregates, per stop, the short names of routes serving it (respecting
-  // _activeRouteFilter) via a single grouped query instead of one query per marker.
-  Future<void> _loadRouteNamesForStops(List<String> stopIds) async {
-    if (stopIds.isEmpty) {
-      _stopRouteNames = {};
-      return;
-    }
-    final placeholders = List.filled(stopIds.length, '?').join(',');
-    final vars = <drift.Variable>[
-      for (final id in stopIds) drift.Variable.withString(id),
-    ];
-    var agencyCondition = '';
-    if (_activeRouteFilter != 'ALL') {
-      agencyCondition = 'AND routes.agency_id = ?';
-      vars.add(drift.Variable.withString(_activeRouteFilter));
-    }
-    final sql =
-        'SELECT stop_times.stop_id AS stop_id, GROUP_CONCAT(DISTINCT routes.short_name) AS names '
-        'FROM stop_times '
-        'JOIN trips ON trips.id = stop_times.trip_id '
-        'JOIN routes ON routes.id = trips.route_id '
-        'WHERE stop_times.stop_id IN ($placeholders) $agencyCondition '
-        'GROUP BY stop_times.stop_id';
-    final rows = await _db.customSelect(sql, variables: vars).get();
-    final map = <String, List<String>>{};
-    for (final row in rows) {
-      final stopId = row.read<String>('stop_id');
-      final names = row.read<String>('names').split(',')
-        ..sort(_compareRouteShortNames);
-      map[stopId] = names;
-    }
-    _stopRouteNames = map;
-  }
-
-  // Numeric-aware compare so line "2" sorts before "13" (plain string sort
-  // would put "13" first); falls back to lexical compare for non-numeric codes.
-  int _compareRouteShortNames(String a, String b) {
-    final numA = RegExp(r'^\d+').stringMatch(a);
-    final numB = RegExp(r'^\d+').stringMatch(b);
-    if (numA != null && numB != null) {
-      final cmp = int.parse(numA).compareTo(int.parse(numB));
-      if (cmp != 0) return cmp;
-      return a.compareTo(b);
-    }
-    if (numA != null) return -1;
-    if (numB != null) return 1;
-    return a.compareTo(b);
-  }
-
-  Future<void> _toggleStopRouteBadges() async {
-    _showStopRouteBadges = !_showStopRouteBadges;
+  Future<void> _toggleStopCodeBadges() async {
+    _showStopCodeBadges = !_showStopCodeBadges;
     if (mounted) setState(() {});
-    // Refresh whichever stop markers are currently visible so they pick up
-    // (or drop) the route-name badges immediately.
+    // Markers are built once per load, not rebuilt reactively, so refresh
+    // whichever stop markers are currently visible to pick up the new mode.
     if (_showViewportStops) await _loadStopsInViewport();
     if (_selectedVariantKeys.isNotEmpty) await _loadStopsForSelectedVariants();
   }
@@ -1075,7 +1095,7 @@ class _MapScreenFixedState extends State<MapScreenFixed> {
       if (_activeRouteFilter == 'ALL') {
         result = await _db
             .customSelect(
-              'SELECT id, name, lat, lon FROM stops WHERE lat BETWEEN ? AND ? AND lon BETWEEN ? AND ?',
+              'SELECT id, code, name, lat, lon FROM stops WHERE lat BETWEEN ? AND ? AND lon BETWEEN ? AND ?',
               variables: [
                 drift.Variable.withReal(minLat),
                 drift.Variable.withReal(maxLat),
@@ -1097,24 +1117,20 @@ class _MapScreenFixedState extends State<MapScreenFixed> {
         // Use withString for textual variables (withText isn't available on this Drift version).
         vars.add(drift.Variable.withString(_activeRouteFilter));
         final sql =
-            'SELECT id, name, lat, lon FROM stops WHERE lat BETWEEN ? AND ? AND lon BETWEEN ? AND ? AND id IN (SELECT DISTINCT stop_times.stop_id FROM stop_times JOIN trips ON trips.id = stop_times.trip_id JOIN routes ON routes.id = trips.route_id WHERE $subcondition)';
+            'SELECT id, code, name, lat, lon FROM stops WHERE lat BETWEEN ? AND ? AND lon BETWEEN ? AND ? AND id IN (SELECT DISTINCT stop_times.stop_id FROM stop_times JOIN trips ON trips.id = stop_times.trip_id JOIN routes ON routes.id = trips.route_id WHERE $subcondition)';
         result = await _db.customSelect(sql, variables: vars).get();
-      }
-
-      if (_showStopRouteBadges) {
-        await _loadRouteNamesForStops(
-          result.map((row) => row.read<String>('id') as String).toList(),
-        );
       }
 
       final markers = <Marker>[];
       for (final row in result) {
         final id = row.read<String>('id');
+        final code = row.read<String?>('code');
         final lat = row.read<double>('lat');
         final lon = row.read<double>('lon');
         markers.add(
           _buildStopMarker(
             stopId: id,
+            stopCode: code,
             lat: lat,
             lon: lon,
             pinColor: Colors.blueAccent,
@@ -1132,29 +1148,17 @@ class _MapScreenFixedState extends State<MapScreenFixed> {
 
   /// Move map to the vehicle associated with given tripId if available in the realtime snapshot.
   /// Returns true if the map was moved.
-  Future<bool> _moveMapToVehicleForTrip(String tripId) async {
-    if (tripId.isEmpty) return false;
-    GtfsRealtimeVehiclePosition? vehicle;
+  // Looks up the live vehicle for a trip (direct match, or via the TripUpdate's
+  // vehicle descriptor as a fallback), requiring a usable lat/lon. Used both to
+  // decide whether a departure row can be tapped and to center the map on it.
+  GtfsRealtimeVehiclePosition? _findVehicleForTrip(String tripId) {
+    if (tripId.isEmpty) return null;
     for (final v in _realtimeSnapshot.vehicles) {
-      if (v.tripId == tripId) {
-        vehicle = v;
-        break;
+      if (v.tripId == tripId && v.latitude != null && v.longitude != null) {
+        return v;
       }
     }
-    if (vehicle != null &&
-        vehicle.latitude != null &&
-        vehicle.longitude != null) {
-      final point = LatLng(vehicle.latitude!, vehicle.longitude!);
-      // Keep the user's current zoom — only pan to the vehicle, don't force a closer zoom.
-      _mapController.move(point, _currentZoom);
-      if (mounted)
-        setState(() {
-          _currentCenter = point;
-        });
-      return true;
-    }
 
-    // Fallback: try to match via TripUpdate.vehicle descriptor
     GtfsRealtimeTripUpdate? tu;
     for (final u in _realtimeSnapshot.tripUpdates) {
       if (u.tripId == tripId) {
@@ -1162,36 +1166,43 @@ class _MapScreenFixedState extends State<MapScreenFixed> {
         break;
       }
     }
-    if (tu != null) {
-      if (tu.vehicleId != null) {
-        for (final v in _realtimeSnapshot.vehicles) {
-          if (v.vehicleId != null && v.vehicleId == tu.vehicleId) {
-            vehicle = v;
-            break;
-          }
+    if (tu == null) return null;
+
+    if (tu.vehicleId != null) {
+      for (final v in _realtimeSnapshot.vehicles) {
+        if (v.vehicleId != null &&
+            v.vehicleId == tu.vehicleId &&
+            v.latitude != null &&
+            v.longitude != null) {
+          return v;
         }
-      }
-      if (vehicle == null && tu.vehicleLabel != null) {
-        for (final v in _realtimeSnapshot.vehicles) {
-          if (v.vehicleLabel != null && v.vehicleLabel == tu.vehicleLabel) {
-            vehicle = v;
-            break;
-          }
-        }
-      }
-      if (vehicle != null &&
-          vehicle.latitude != null &&
-          vehicle.longitude != null) {
-        final point = LatLng(vehicle.latitude!, vehicle.longitude!);
-        _mapController.move(point, _currentZoom);
-        if (mounted)
-          setState(() {
-            _currentCenter = point;
-          });
-        return true;
       }
     }
-    return false;
+    if (tu.vehicleLabel != null) {
+      for (final v in _realtimeSnapshot.vehicles) {
+        if (v.vehicleLabel != null &&
+            v.vehicleLabel == tu.vehicleLabel &&
+            v.latitude != null &&
+            v.longitude != null) {
+          return v;
+        }
+      }
+    }
+    return null;
+  }
+
+  Future<bool> _moveMapToVehicleForTrip(String tripId) async {
+    final vehicle = _findVehicleForTrip(tripId);
+    if (vehicle == null) return false;
+    final point = LatLng(vehicle.latitude!, vehicle.longitude!);
+    // Keep the user's current zoom — only pan to the vehicle, never force a closer zoom.
+    _mapController.move(point, _currentZoom);
+    if (mounted) {
+      setState(() {
+        _currentCenter = point;
+      });
+    }
+    return true;
   }
 
   /// Select all variants belonging to [routeId], load their shapes and stops.
@@ -1302,10 +1313,7 @@ class _MapScreenFixedState extends State<MapScreenFixed> {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Text(
-                  stop.name ?? stopId,
-                  style: Theme.of(context).textTheme.titleLarge,
-                ),
+                Text(stop.name, style: Theme.of(context).textTheme.titleLarge),
                 const SizedBox(height: 8),
                 for (final entry in groups.entries)
                   ExpansionTile(
@@ -1317,8 +1325,11 @@ class _MapScreenFixedState extends State<MapScreenFixed> {
                       final isPast = _sortDepartureTime(
                         row,
                       ).isBefore(now.subtract(_pastTolerance));
+                      final tripId = row.stopTime.tripId;
+                      final hasVehicle = _findVehicleForTrip(tripId) != null;
                       return ListTile(
                         dense: true,
+                        enabled: hasVehicle,
                         title: Text(
                           row.estimatedTime != null
                               ? _formatClock(row.estimatedTime!)
@@ -1330,41 +1341,40 @@ class _MapScreenFixedState extends State<MapScreenFixed> {
                         subtitle: isPast
                             ? const Text('Corsa passata')
                             : Text(_departureDirectionLabel(row)),
-                        onTap: () async {
-                          final tripId = row.stopTime.tripId;
-                          final routeId =
-                              row.trip?.routeId ??
-                              row.route?.id ??
-                              row.trip?.routeId;
-                          // Highlight and select route variants
-                          _highlightedTripId = tripId;
-                          // try to capture shapeId for the trip so we can split the polyline
-                          try {
-                            _highlightedShapeId = row.trip?.shapeId as String?;
-                          } catch (_) {
-                            _highlightedShapeId = null;
-                          }
-                          _highlightedTripPosition = LatLng(stop.lat, stop.lon);
-                          if (routeId != null)
-                            await _selectVariantsForRoute(routeId);
-                          setState(() {});
+                        onTap: !hasVehicle
+                            ? null
+                            : () async {
+                                final routeId =
+                                    row.trip?.routeId ??
+                                    row.route?.id ??
+                                    row.trip?.routeId;
+                                // Highlight and select route variants
+                                _highlightedTripId = tripId;
+                                // try to capture shapeId for the trip so we can split the polyline
+                                try {
+                                  _highlightedShapeId =
+                                      row.trip?.shapeId as String?;
+                                } catch (_) {
+                                  _highlightedShapeId = null;
+                                }
+                                _highlightedTripPosition = LatLng(
+                                  stop.lat,
+                                  stop.lon,
+                                );
+                                if (routeId != null) {
+                                  await _selectVariantsForRoute(routeId);
+                                }
+                                setState(() {});
 
-                          final moved = await _moveMapToVehicleForTrip(tripId);
-                          if (moved) {
-                            // center is already updated by _moveMapToVehicleForTrip
-                            _highlightedTripPosition = _currentCenter;
-                            Navigator.of(context).pop();
-                          } else {
-                            if (mounted)
-                              ScaffoldMessenger.of(context).showSnackBar(
-                                const SnackBar(
-                                  content: Text(
-                                    'Posizione del mezzo non disponibile per questa corsa',
-                                  ),
-                                ),
-                              );
-                          }
-                        },
+                                final moved = await _moveMapToVehicleForTrip(
+                                  tripId,
+                                );
+                                if (moved) {
+                                  // center is already updated by _moveMapToVehicleForTrip
+                                  _highlightedTripPosition = _currentCenter;
+                                  if (mounted) Navigator.of(context).pop();
+                                }
+                              },
                       );
                     }).toList(),
                   ),
@@ -1374,23 +1384,6 @@ class _MapScreenFixedState extends State<MapScreenFixed> {
         );
       },
     );
-  }
-
-  Color _parseColor(String? colorStr, int fallbackIndex) {
-    final defaultColor =
-        Colors.primaries[fallbackIndex % Colors.primaries.length];
-    if (colorStr == null || colorStr.trim().isEmpty) return defaultColor;
-    var s = colorStr.trim();
-    if (s.startsWith('#')) s = s.substring(1);
-    if (s.startsWith('0x')) s = s.replaceFirst('0x', '');
-    if (s.length == 3) s = s.split('').map((c) => '$c$c').join();
-    if (s.length == 6) s = 'FF$s';
-    if (s.length != 8) return defaultColor;
-    try {
-      return Color(int.parse('0x$s'));
-    } catch (_) {
-      return defaultColor;
-    }
   }
 
   String _friendlyServiceLabel(String? serviceId) {
@@ -1652,18 +1645,15 @@ class _MapScreenFixedState extends State<MapScreenFixed> {
                                     (k) => _selectedVariantKeys.contains(k),
                                   );
 
-                                  // choose a color based on the first route in the aggregated set
-                                  Color color;
+                                  // Same category color as the map (bus/tram/metro/agency),
+                                  // based on the first route in the aggregated set.
                                   dynamic route;
                                   if (routeIds.isNotEmpty) {
                                     route = _routes.firstWhere(
                                       (r) => r.id == routeIds.first,
                                     );
                                   }
-                                  color = _parseColor(
-                                    route?.color as String?,
-                                    index,
-                                  );
+                                  final color = _colorForRoute(route);
                                   final bool isTram = route != null
                                       ? _routeIsTram(route)
                                       : false;
@@ -1950,9 +1940,12 @@ class _MapScreenFixedState extends State<MapScreenFixed> {
       final isPast = _sortDepartureTime(
         row,
       ).isBefore(now.subtract(_pastTolerance));
+      final tripId = row.stopTime.tripId;
+      final hasVehicle = _findVehicleForTrip(tripId) != null;
 
       widgets.add(
         ListTile(
+          enabled: hasVehicle,
           title: Text(
             labelText,
             style: isPast ? const TextStyle(color: Colors.grey) : null,
@@ -1960,41 +1953,36 @@ class _MapScreenFixedState extends State<MapScreenFixed> {
           subtitle: isPast
               ? const Text('Corsa passata')
               : Text(_departureDirectionLabel(row)),
-          onTap: () async {
-            // Highlight the tapped trip and select its route variants so the polyline/stops are shown.
-            final tripId = row.stopTime.tripId;
-            final routeId =
-                row.trip?.routeId ?? row.route?.id ?? row.trip?.routeId;
-            // Fallback highlight position: the stop being inspected (available in this scope)
-            if (stop != null) {
-              _highlightedTripPosition = LatLng(stop.lat, stop.lon);
-            } else {
-              _highlightedTripPosition = null;
-            }
-            _highlightedTripId = tripId;
-            try {
-              _highlightedShapeId = row.trip?.shapeId as String?;
-            } catch (_) {
-              _highlightedShapeId = null;
-            }
-            if (routeId != null) await _selectVariantsForRoute(routeId);
-            setState(() {});
+          onTap: !hasVehicle
+              ? null
+              : () async {
+                  // Highlight the tapped trip and select its route variants so the polyline/stops are shown.
+                  final routeId =
+                      row.trip?.routeId ?? row.route?.id ?? row.trip?.routeId;
+                  // Fallback highlight position: the stop being inspected (available in this scope)
+                  if (stop != null) {
+                    _highlightedTripPosition = LatLng(stop.lat, stop.lon);
+                  } else {
+                    _highlightedTripPosition = null;
+                  }
+                  _highlightedTripId = tripId;
+                  try {
+                    _highlightedShapeId = row.trip?.shapeId as String?;
+                  } catch (_) {
+                    _highlightedShapeId = null;
+                  }
+                  if (routeId != null) {
+                    await _selectVariantsForRoute(routeId);
+                  }
+                  setState(() {});
 
-            final moved = await _moveMapToVehicleForTrip(tripId);
-            if (moved) {
-              // center is already updated by _moveMapToVehicleForTrip
-              _highlightedTripPosition = _currentCenter;
-              if (mounted) Navigator.of(context).pop();
-            } else if (mounted) {
-              ScaffoldMessenger.of(context).showSnackBar(
-                const SnackBar(
-                  content: Text(
-                    'Posizione del mezzo non disponibile per questa corsa',
-                  ),
-                ),
-              );
-            }
-          },
+                  final moved = await _moveMapToVehicleForTrip(tripId);
+                  if (moved) {
+                    // center is already updated by _moveMapToVehicleForTrip
+                    _highlightedTripPosition = _currentCenter;
+                    if (mounted) Navigator.of(context).pop();
+                  }
+                },
         ),
       );
     }
@@ -2224,6 +2212,105 @@ class _MapScreenFixedState extends State<MapScreenFixed> {
       result.add(endPoint);
     }
     return result;
+  }
+
+  // Breaks [pts] into polyline pieces with a small gap every ~intervalMeters,
+  // returning both the pieces (to draw as separate Polylines) and the point at
+  // the center of each gap (where the line-number label goes). Keeps the
+  // label and the visual break perfectly aligned since both come from the
+  // same sampling pass.
+  ({List<List<LatLng>> segments, List<LatLng> labelPoints})
+  _splitPolylineForLabels(
+    List<LatLng> pts, {
+    double intervalMeters = 300.0,
+    double gapMeters = 22.0,
+  }) {
+    final distance = Distance();
+    final segments = <List<LatLng>>[];
+    final labelPoints = <LatLng>[];
+    if (pts.length < 2) return (segments: [pts], labelPoints: labelPoints);
+
+    var current = <LatLng>[pts.first];
+    var accumulated = 0.0;
+    var nextLabelAt = intervalMeters;
+    for (var i = 0; i < pts.length - 1; i++) {
+      final a = pts[i];
+      final b = pts[i + 1];
+      final segLen = distance.as(LengthUnit.Meter, a, b);
+      if (segLen <= 0) continue;
+      while (nextLabelAt <= accumulated + segLen) {
+        final tCenter = (nextLabelAt - accumulated) / segLen;
+        final halfGapT = (gapMeters / 2) / segLen;
+        final tStart = (tCenter - halfGapT).clamp(0.0, 1.0);
+        final tEnd = (tCenter + halfGapT).clamp(0.0, 1.0);
+        labelPoints.add(_lerpLatLng(a, b, tCenter));
+        // Only cut a visible gap if the segment is long enough for one —
+        // otherwise just leave the label sitting on the unbroken line.
+        if (tEnd > tStart) {
+          current.add(_lerpLatLng(a, b, tStart));
+          if (current.length >= 2) segments.add(current);
+          current = [_lerpLatLng(a, b, tEnd)];
+        }
+        nextLabelAt += intervalMeters;
+      }
+      current.add(b);
+      accumulated += segLen;
+    }
+    if (current.length >= 2) segments.add(current);
+    return (segments: segments, labelPoints: labelPoints);
+  }
+
+  LatLng _lerpLatLng(LatLng a, LatLng b, double t) {
+    return LatLng(
+      a.latitude + (b.latitude - a.latitude) * t,
+      a.longitude + (b.longitude - a.longitude) * t,
+    );
+  }
+
+  // Small "just the number" marker for a line-label gap: colored to match the
+  // route, with a white halo (stroked text behind the fill) for legibility
+  // over any basemap tile color.
+  Marker _buildRouteNumberLabelMarker(
+    LatLng point,
+    String number,
+    Color color,
+  ) {
+    final width = (number.length * 8.0 + 8).clamp(20.0, 50.0);
+    return Marker(
+      width: width,
+      height: 18,
+      point: point,
+      builder: (ctx) => IgnorePointer(
+        child: Stack(
+          alignment: Alignment.center,
+          children: [
+            Text(
+              number,
+              maxLines: 1,
+              overflow: TextOverflow.visible,
+              style: TextStyle(
+                fontSize: 11,
+                fontWeight: FontWeight.bold,
+                foreground: Paint()
+                  ..style = PaintingStyle.stroke
+                  ..strokeWidth = 3
+                  ..color = Colors.white,
+              ),
+            ),
+            Text(
+              number,
+              maxLines: 1,
+              overflow: TextOverflow.visible,
+              style: TextStyle(
+                fontSize: 11,
+                fontWeight: FontWeight.bold,
+                color: color,
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
   }
 
   DateTime _dateTimeFromGtfsSeconds(DateTime baseDate, int seconds) {

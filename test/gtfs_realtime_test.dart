@@ -1,4 +1,3 @@
-import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -8,7 +7,8 @@ import 'package:torino_transit/data/realtime/gtfs_realtime.dart';
 
 void main() {
   test('parses GTFS realtime vehicle positions and trip updates', () {
-    final now = DateTime.utc(2026, 7, 29, 8, 0, 0).millisecondsSinceEpoch ~/ 1000;
+    final now =
+        DateTime.utc(2026, 7, 29, 8, 0, 0).millisecondsSinceEpoch ~/ 1000;
     final feed = gtfsrt.FeedMessage(
       header: gtfsrt.FeedHeader(
         gtfsRealtimeVersion: '2.0',
@@ -23,10 +23,7 @@ void main() {
               startDate: '20260729',
               routeId: 'R1',
             ),
-            vehicle: gtfsrt.VehicleDescriptor(
-              id: 'veh-1',
-              label: 'Bus 1',
-            ),
+            vehicle: gtfsrt.VehicleDescriptor(id: 'veh-1', label: 'Bus 1'),
             position: gtfsrt.Position(
               latitude: 45.0700,
               longitude: 7.6800,
@@ -41,7 +38,9 @@ void main() {
       ],
     );
 
-    final snapshot = parseGtfsRealtimeSnapshot(Uint8List.fromList(feed.writeToBuffer()));
+    final snapshot = parseGtfsRealtimeSnapshot(
+      Uint8List.fromList(feed.writeToBuffer()),
+    );
     expect(snapshot.vehicles, hasLength(1));
     expect(snapshot.tripUpdates, isEmpty);
 
@@ -56,9 +55,5 @@ void main() {
     expect(vehicle.longitude, closeTo(7.68, 0.0001));
     expect(vehicle.bearing, closeTo(90.0, 0.001));
     expect(vehicle.speedMps, closeTo(10.0, 0.001));
-
   });
 }
-
-
-

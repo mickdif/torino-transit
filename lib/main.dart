@@ -8,6 +8,10 @@ Future<void> main() async {
 
   final db = AppDatabase();
   final existingStops = await db.select(db.stops).get();
+  // Note: schema migrations only add new columns (e.g. stops.code,
+  // trips.headsign) — they don't backfill them. An existing install that
+  // upgrades in place keeps stops, so those columns stay null until a fresh
+  // import (e.g. reinstall) runs.
   if (existingStops.isEmpty) {
     print('DB empty — importing GTFS data from assets...');
     final importer = GtfsImporter(db);
@@ -18,7 +22,9 @@ Future<void> main() async {
     await importer.importStopTimes();
     print('GTFS import completed.');
   } else {
-    print('DB already has ${existingStops.length} stops — skipping GTFS import.');
+    print(
+      'DB already has ${existingStops.length} stops — skipping GTFS import.',
+    );
   }
 
   runApp(const TorinoTransitApp());
@@ -54,7 +60,9 @@ class _MyAppState extends State<MyApp> {
     return MaterialApp(
       home: Scaffold(
         appBar: AppBar(title: const Text('Test App')),
-        body: Center(child: Text('$_counter', style: const TextStyle(fontSize: 24))),
+        body: Center(
+          child: Text('$_counter', style: const TextStyle(fontSize: 24)),
+        ),
         floatingActionButton: FloatingActionButton(
           onPressed: () => setState(() => _counter++),
           child: const Icon(Icons.add),
@@ -63,4 +71,3 @@ class _MyAppState extends State<MyApp> {
     );
   }
 }
-

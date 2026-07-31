@@ -44,8 +44,17 @@ class $StopsTable extends Stops with TableInfo<$StopsTable, Stop> {
     type: DriftSqlType.double,
     requiredDuringInsert: true,
   );
+  static const VerificationMeta _codeMeta = const VerificationMeta('code');
   @override
-  List<GeneratedColumn> get $columns => [id, name, lat, lon];
+  late final GeneratedColumn<String> code = GeneratedColumn<String>(
+    'code',
+    aliasedName,
+    true,
+    type: DriftSqlType.string,
+    requiredDuringInsert: false,
+  );
+  @override
+  List<GeneratedColumn> get $columns => [id, name, lat, lon, code];
   @override
   String get aliasedName => _alias ?? actualTableName;
   @override
@@ -87,6 +96,12 @@ class $StopsTable extends Stops with TableInfo<$StopsTable, Stop> {
     } else if (isInserting) {
       context.missing(_lonMeta);
     }
+    if (data.containsKey('code')) {
+      context.handle(
+        _codeMeta,
+        code.isAcceptableOrUnknown(data['code']!, _codeMeta),
+      );
+    }
     return context;
   }
 
@@ -112,6 +127,10 @@ class $StopsTable extends Stops with TableInfo<$StopsTable, Stop> {
         DriftSqlType.double,
         data['${effectivePrefix}lon'],
       )!,
+      code: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}code'],
+      ),
     );
   }
 
@@ -126,11 +145,13 @@ class Stop extends DataClass implements Insertable<Stop> {
   final String name;
   final double lat;
   final double lon;
+  final String? code;
   const Stop({
     required this.id,
     required this.name,
     required this.lat,
     required this.lon,
+    this.code,
   });
   @override
   Map<String, Expression> toColumns(bool nullToAbsent) {
@@ -139,6 +160,9 @@ class Stop extends DataClass implements Insertable<Stop> {
     map['name'] = Variable<String>(name);
     map['lat'] = Variable<double>(lat);
     map['lon'] = Variable<double>(lon);
+    if (!nullToAbsent || code != null) {
+      map['code'] = Variable<String>(code);
+    }
     return map;
   }
 
@@ -148,6 +172,7 @@ class Stop extends DataClass implements Insertable<Stop> {
       name: Value(name),
       lat: Value(lat),
       lon: Value(lon),
+      code: code == null && nullToAbsent ? const Value.absent() : Value(code),
     );
   }
 
@@ -161,6 +186,7 @@ class Stop extends DataClass implements Insertable<Stop> {
       name: serializer.fromJson<String>(json['name']),
       lat: serializer.fromJson<double>(json['lat']),
       lon: serializer.fromJson<double>(json['lon']),
+      code: serializer.fromJson<String?>(json['code']),
     );
   }
   @override
@@ -171,14 +197,22 @@ class Stop extends DataClass implements Insertable<Stop> {
       'name': serializer.toJson<String>(name),
       'lat': serializer.toJson<double>(lat),
       'lon': serializer.toJson<double>(lon),
+      'code': serializer.toJson<String?>(code),
     };
   }
 
-  Stop copyWith({String? id, String? name, double? lat, double? lon}) => Stop(
+  Stop copyWith({
+    String? id,
+    String? name,
+    double? lat,
+    double? lon,
+    Value<String?> code = const Value.absent(),
+  }) => Stop(
     id: id ?? this.id,
     name: name ?? this.name,
     lat: lat ?? this.lat,
     lon: lon ?? this.lon,
+    code: code.present ? code.value : this.code,
   );
   Stop copyWithCompanion(StopsCompanion data) {
     return Stop(
@@ -186,6 +220,7 @@ class Stop extends DataClass implements Insertable<Stop> {
       name: data.name.present ? data.name.value : this.name,
       lat: data.lat.present ? data.lat.value : this.lat,
       lon: data.lon.present ? data.lon.value : this.lon,
+      code: data.code.present ? data.code.value : this.code,
     );
   }
 
@@ -195,13 +230,14 @@ class Stop extends DataClass implements Insertable<Stop> {
           ..write('id: $id, ')
           ..write('name: $name, ')
           ..write('lat: $lat, ')
-          ..write('lon: $lon')
+          ..write('lon: $lon, ')
+          ..write('code: $code')
           ..write(')'))
         .toString();
   }
 
   @override
-  int get hashCode => Object.hash(id, name, lat, lon);
+  int get hashCode => Object.hash(id, name, lat, lon, code);
   @override
   bool operator ==(Object other) =>
       identical(this, other) ||
@@ -209,7 +245,8 @@ class Stop extends DataClass implements Insertable<Stop> {
           other.id == this.id &&
           other.name == this.name &&
           other.lat == this.lat &&
-          other.lon == this.lon);
+          other.lon == this.lon &&
+          other.code == this.code);
 }
 
 class StopsCompanion extends UpdateCompanion<Stop> {
@@ -217,12 +254,14 @@ class StopsCompanion extends UpdateCompanion<Stop> {
   final Value<String> name;
   final Value<double> lat;
   final Value<double> lon;
+  final Value<String?> code;
   final Value<int> rowid;
   const StopsCompanion({
     this.id = const Value.absent(),
     this.name = const Value.absent(),
     this.lat = const Value.absent(),
     this.lon = const Value.absent(),
+    this.code = const Value.absent(),
     this.rowid = const Value.absent(),
   });
   StopsCompanion.insert({
@@ -230,6 +269,7 @@ class StopsCompanion extends UpdateCompanion<Stop> {
     required String name,
     required double lat,
     required double lon,
+    this.code = const Value.absent(),
     this.rowid = const Value.absent(),
   }) : id = Value(id),
        name = Value(name),
@@ -240,6 +280,7 @@ class StopsCompanion extends UpdateCompanion<Stop> {
     Expression<String>? name,
     Expression<double>? lat,
     Expression<double>? lon,
+    Expression<String>? code,
     Expression<int>? rowid,
   }) {
     return RawValuesInsertable({
@@ -247,6 +288,7 @@ class StopsCompanion extends UpdateCompanion<Stop> {
       if (name != null) 'name': name,
       if (lat != null) 'lat': lat,
       if (lon != null) 'lon': lon,
+      if (code != null) 'code': code,
       if (rowid != null) 'rowid': rowid,
     });
   }
@@ -256,6 +298,7 @@ class StopsCompanion extends UpdateCompanion<Stop> {
     Value<String>? name,
     Value<double>? lat,
     Value<double>? lon,
+    Value<String?>? code,
     Value<int>? rowid,
   }) {
     return StopsCompanion(
@@ -263,6 +306,7 @@ class StopsCompanion extends UpdateCompanion<Stop> {
       name: name ?? this.name,
       lat: lat ?? this.lat,
       lon: lon ?? this.lon,
+      code: code ?? this.code,
       rowid: rowid ?? this.rowid,
     );
   }
@@ -282,6 +326,9 @@ class StopsCompanion extends UpdateCompanion<Stop> {
     if (lon.present) {
       map['lon'] = Variable<double>(lon.value);
     }
+    if (code.present) {
+      map['code'] = Variable<String>(code.value);
+    }
     if (rowid.present) {
       map['rowid'] = Variable<int>(rowid.value);
     }
@@ -295,6 +342,7 @@ class StopsCompanion extends UpdateCompanion<Stop> {
           ..write('name: $name, ')
           ..write('lat: $lat, ')
           ..write('lon: $lon, ')
+          ..write('code: $code, ')
           ..write('rowid: $rowid')
           ..write(')'))
         .toString();
@@ -1793,6 +1841,7 @@ typedef $$StopsTableCreateCompanionBuilder =
       required String name,
       required double lat,
       required double lon,
+      Value<String?> code,
       Value<int> rowid,
     });
 typedef $$StopsTableUpdateCompanionBuilder =
@@ -1801,6 +1850,7 @@ typedef $$StopsTableUpdateCompanionBuilder =
       Value<String> name,
       Value<double> lat,
       Value<double> lon,
+      Value<String?> code,
       Value<int> rowid,
     });
 
@@ -1829,6 +1879,11 @@ class $$StopsTableFilterComposer extends Composer<_$AppDatabase, $StopsTable> {
 
   ColumnFilters<double> get lon => $composableBuilder(
     column: $table.lon,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get code => $composableBuilder(
+    column: $table.code,
     builder: (column) => ColumnFilters(column),
   );
 }
@@ -1861,6 +1916,11 @@ class $$StopsTableOrderingComposer
     column: $table.lon,
     builder: (column) => ColumnOrderings(column),
   );
+
+  ColumnOrderings<String> get code => $composableBuilder(
+    column: $table.code,
+    builder: (column) => ColumnOrderings(column),
+  );
 }
 
 class $$StopsTableAnnotationComposer
@@ -1883,6 +1943,9 @@ class $$StopsTableAnnotationComposer
 
   GeneratedColumn<double> get lon =>
       $composableBuilder(column: $table.lon, builder: (column) => column);
+
+  GeneratedColumn<String> get code =>
+      $composableBuilder(column: $table.code, builder: (column) => column);
 }
 
 class $$StopsTableTableManager
@@ -1917,12 +1980,14 @@ class $$StopsTableTableManager
                 Value<String> name = const Value.absent(),
                 Value<double> lat = const Value.absent(),
                 Value<double> lon = const Value.absent(),
+                Value<String?> code = const Value.absent(),
                 Value<int> rowid = const Value.absent(),
               }) => StopsCompanion(
                 id: id,
                 name: name,
                 lat: lat,
                 lon: lon,
+                code: code,
                 rowid: rowid,
               ),
           createCompanionCallback:
@@ -1931,12 +1996,14 @@ class $$StopsTableTableManager
                 required String name,
                 required double lat,
                 required double lon,
+                Value<String?> code = const Value.absent(),
                 Value<int> rowid = const Value.absent(),
               }) => StopsCompanion.insert(
                 id: id,
                 name: name,
                 lat: lat,
                 lon: lon,
+                code: code,
                 rowid: rowid,
               ),
           withReferenceMapper: (p0) => p0
