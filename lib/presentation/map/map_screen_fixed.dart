@@ -115,6 +115,9 @@ class _MapScreenFixedState extends State<MapScreenFixed> {
   // that we still keep variant selection empty on startup for simplicity.
   // Allowed values: 'ALL', 'U', 'E', or any other agency id present in the DB.
   String _activeRouteFilter = 'U';
+  // Independent of the agency filter: restricts the picker to night lines
+  // (route_desc starting with "notturna"), combined with it via AND.
+  bool _onlyNightLines = false;
   // Which variants the picker shows/lets you bulk-select: only those active
   // today (default), every variant regardless of service calendar, or only
   // those active on a specific chosen date.
@@ -853,6 +856,32 @@ class _MapScreenFixedState extends State<MapScreenFixed> {
     }
   }
 
+  // route_long_name starts with "notturna" for night lines in this feed
+  // (e.g. "notturna, piazza Vittorio Veneto - via Cafasso") — the
+  // short_name has no consistent prefix for them (N04, S05, W15, E68 are all
+  // night), so the long name is the only reliable signal.
+  bool _routeIsNight(dynamic r) {
+    try {
+      final longName = (r.longName ?? '').toString().trim().toLowerCase();
+      return longName.startsWith('notturna');
+    } catch (_) {
+      return false;
+    }
+  }
+
+  // Whether a route matches both the agency dropdown and the "solo notturne"
+  // toggle — the single place this combination is decided, reused by the
+  // list, the bulk "select all"/"deselect" actions, and their highlighted state.
+  bool _routeMatchesFilters(dynamic route) {
+    if (route == null) return false;
+    final agencyId = (route.agencyId ?? '').toString();
+    final matchAgency =
+        (_activeRouteFilter == 'ALL') || (agencyId == _activeRouteFilter);
+    if (!matchAgency) return false;
+    if (_onlyNightLines && !_routeIsNight(route)) return false;
+    return true;
+  }
+
   // Color by category, used for the vehicle icon, the drawn route line and its
   // number label: metro red, urban tram green, urban bus blue, extraurbano
   // orange, anything else (e.g. ferroviario/turistici) purple.
@@ -1523,10 +1552,7 @@ class _MapScreenFixedState extends State<MapScreenFixed> {
     for (final entry in _variantsByKey.entries) {
       final v = entry.value;
       final route = _routeById(v.routeId);
-      final agencyId = (route?.agencyId ?? '').toString();
-      final matchFilter =
-          (_activeRouteFilter == 'ALL') || (agencyId == _activeRouteFilter);
-      if (!matchFilter) continue;
+      if (!_routeMatchesFilters(route)) continue;
       if (_variantDateFilter != _VariantDateFilter.all &&
           !_variantMatchesDateFilter(v)) {
         continue;
@@ -1545,10 +1571,7 @@ class _MapScreenFixedState extends State<MapScreenFixed> {
     for (final entry in _variantsByKey.entries) {
       final v = entry.value;
       final route = _routeById(v.routeId);
-      final agencyId = (route?.agencyId ?? '').toString();
-      final matchFilter =
-          (_activeRouteFilter == 'ALL') || (agencyId == _activeRouteFilter);
-      if (!matchFilter) continue;
+      if (!_routeMatchesFilters(route)) continue;
       if (onlyActive && !_variantMatchesDateFilter(v)) continue;
       keysToSelect.add(entry.key);
     }
@@ -1662,6 +1685,21 @@ class _MapScreenFixedState extends State<MapScreenFixed> {
                                 onChanged: (v) {
                                   if (v == null) return;
                                   _activeRouteFilter = v;
+                                  setModalState(() {});
+                                },
+                              ),
+                              IconButton(
+                                tooltip: _onlyNightLines
+                                    ? 'Mostra tutte le linee'
+                                    : 'Solo linee notturne',
+                                icon: Icon(
+                                  Icons.nightlight_round,
+                                  color: _onlyNightLines
+                                      ? Theme.of(context).colorScheme.primary
+                                      : null,
+                                ),
+                                onPressed: () {
+                                  _onlyNightLines = !_onlyNightLines;
                                   setModalState(() {});
                                 },
                               ),
@@ -1897,12 +1935,8 @@ class _MapScreenFixedState extends State<MapScreenFixed> {
                               final Map<String, Map<String, dynamic>>
                               aggregated = {};
                               for (final r in groupRoutes) {
-                                // Apply active route filter: skip routes whose agency_id doesn't match
-                                final agencyId = (r.agencyId ?? '').toString();
-                                if (_activeRouteFilter != 'ALL' &&
-                                    agencyId != _activeRouteFilter) {
-                                  continue;
-                                }
+                                // Apply the agency + "solo notturne" filters
+                                if (!_routeMatchesFilters(r)) continue;
                                 final routeId = r.id as String;
                                 final variants = (_routeVariants[routeId] ?? [])
                                     .where(_variantMatchesDateFilter);
