@@ -129,6 +129,17 @@ class _MapScreenFixedState extends State<MapScreenFixed> {
   bool _searchExpanded = false;
   final FocusNode _routeSearchFocusNode = FocusNode();
 
+  // Global top-bar search (lines + stops), separate from the picker's own
+  // line search above.
+  final TextEditingController _globalSearchController = TextEditingController();
+  final FocusNode _globalSearchFocusNode = FocusNode();
+  String _globalSearchQuery = '';
+  Timer? _globalSearchDebounce;
+  List<dynamic> _globalSearchStopResults = [];
+  // Stop picked from the global search, so its viewport-stops badge stands
+  // out red among the rest instead of blending in with all the others.
+  String? _highlightedSearchStopId;
+
   final GtfsRealtimeService _realtimeService = GtfsRealtimeService();
   Timer? _realtimeTimer;
   Timer? _viewportDebounceTimer;
@@ -158,13 +169,39 @@ class _MapScreenFixedState extends State<MapScreenFixed> {
     _realtimeService.close();
     _db.close();
     _routeSearchFocusNode.dispose();
+    _globalSearchController.dispose();
+    _globalSearchFocusNode.dispose();
+    _globalSearchDebounce?.cancel();
     super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      appBar: AppBar(title: const Text('Torino Transit')),
+      appBar: AppBar(
+        title: TextField(
+          controller: _globalSearchController,
+          focusNode: _globalSearchFocusNode,
+          textInputAction: TextInputAction.search,
+          decoration: InputDecoration(
+            hintText: 'Cerca linea o fermata',
+            prefixIcon: const Icon(Icons.search),
+            suffixIcon: _globalSearchQuery.isNotEmpty
+                ? IconButton(
+                    icon: const Icon(Icons.close),
+                    onPressed: _clearGlobalSearch,
+                  )
+                : null,
+            filled: true,
+            isDense: true,
+            border: OutlineInputBorder(
+              borderRadius: BorderRadius.circular(24),
+              borderSide: BorderSide.none,
+            ),
+          ),
+          onChanged: _onGlobalSearchChanged,
+        ),
+      ),
       body: Stack(
         children: [
           FlutterMap(
@@ -493,6 +530,76 @@ class _MapScreenFixedState extends State<MapScreenFixed> {
               child: const Icon(Icons.info_outline),
             ),
           ),
+
+          // Live suggestions for the top search bar — lines and stops
+          // matching the query, shown as soon as there's text to match.
+          if (_globalSearchQuery.isNotEmpty)
+            Positioned(
+              top: 8,
+              left: 12,
+              right: 12,
+              child: Material(
+                elevation: 4,
+                borderRadius: BorderRadius.circular(12),
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(maxHeight: 320),
+                  child: Builder(
+                    builder: (context) {
+                      final matchingLines = _matchingLineGroups(
+                        _globalSearchQuery,
+                      ).take(10).toList();
+                      final matchingStops = _globalSearchStopResults;
+                      if (matchingLines.isEmpty && matchingStops.isEmpty) {
+                        return const Padding(
+                          padding: EdgeInsets.all(16),
+                          child: Text('Nessun risultato'),
+                        );
+                      }
+                      return ListView(
+                        shrinkWrap: true,
+                        children: [
+                          ...matchingLines.map(
+                            (group) => ListTile(
+                              leading: CircleAvatar(
+                                backgroundColor: _colorForRoute(
+                                  group.routes.isNotEmpty
+                                      ? group.routes.first
+                                      : null,
+                                ),
+                                child: Text(
+                                  group.shortName,
+                                  style: const TextStyle(
+                                    color: Colors.white,
+                                    fontSize: 12,
+                                  ),
+                                ),
+                              ),
+                              title: Text(
+                                group.longName != null
+                                    ? '${group.shortName} - ${group.longName}'
+                                    : group.shortName,
+                              ),
+                              onTap: () => _selectLineFromSearch(group),
+                            ),
+                          ),
+                          ...matchingStops.map((row) {
+                            final code = row.read<String?>('code');
+                            return ListTile(
+                              leading: const Icon(Icons.location_on),
+                              title: Text(row.read<String>('name')),
+                              subtitle: code != null
+                                  ? Text('Fermata $code')
+                                  : null,
+                              onTap: () => _selectStopFromSearch(row),
+                            );
+                          }),
+                        ],
+                      );
+                    },
+                  ),
+                ),
+              ),
+            ),
         ],
       ),
     );
@@ -681,6 +788,142 @@ class _MapScreenFixedState extends State<MapScreenFixed> {
 
     groups.sort((a, b) => _compareRouteShortName(a.shortName, b.shortName));
     return groups;
+  }
+
+  // Relevance rank for a search match: 0 = exact, 1 = starts with the query,
+  // 2 = contains it elsewhere, 3 = no match on this field at all. Lower is
+  // more relevant — used to rank "867" above "1867" instead of returning
+  // whatever order the data happens to be in.
+  int _searchMatchRank(String value, String query) {
+    final v = value.toLowerCase();
+    if (v == query) return 0;
+    if (v.startsWith(query)) return 1;
+    if (v.contains(query)) return 2;
+    return 3;
+  }
+
+  // Line groups whose short_name or long_name contains the query — used by
+  // the global top-bar search, independent of the picker's own agency/
+  // night/date filters (a global search should find any line by name).
+  // Ranked so a closer match on the line number (e.g. "27") outranks one
+  // that merely contains it (e.g. "127").
+  List<RouteGroup> _matchingLineGroups(String query) {
+    final q = query.toLowerCase();
+    final matches = _routeGroups.where((g) {
+      final short = g.shortName.toLowerCase();
+      final long = (g.longName ?? '').toLowerCase();
+      return short.contains(q) || long.contains(q);
+    }).toList();
+    matches.sort((a, b) {
+      final rankA = _searchMatchRank(a.shortName, q);
+      final rankB = _searchMatchRank(b.shortName, q);
+      if (rankA != rankB) return rankA.compareTo(rankB);
+      return a.shortName.length.compareTo(b.shortName.length);
+    });
+    return matches;
+  }
+
+  // Every variant active today across all routes sharing this group's
+  // short_name — the sensible default for "select this line" from a global
+  // search, independent of whatever date/agency filters the picker happens
+  // to have set.
+  Set<String> _activeTodayVariantKeysForGroup(RouteGroup group) {
+    final keys = <String>{};
+    for (final r in group.routes) {
+      final routeId = r.id as String;
+      for (final v in (_routeVariants[routeId] ?? [])) {
+        if (v.activeToday) keys.add(v.key);
+      }
+    }
+    return keys;
+  }
+
+  void _clearGlobalSearch() {
+    _globalSearchController.clear();
+    _globalSearchQuery = '';
+    _globalSearchStopResults = [];
+    _globalSearchFocusNode.unfocus();
+    if (mounted) setState(() {});
+  }
+
+  void _onGlobalSearchChanged(String value) {
+    _globalSearchQuery = value.trim();
+    setState(() {});
+    _globalSearchDebounce?.cancel();
+    if (_globalSearchQuery.isEmpty) {
+      _globalSearchStopResults = [];
+      return;
+    }
+    _globalSearchDebounce = Timer(const Duration(milliseconds: 200), () {
+      _searchStops(_globalSearchQuery);
+    });
+  }
+
+  Future<void> _searchStops(String query) async {
+    try {
+      // Match on both the palina code and the name (which embeds the code,
+      // e.g. "Fermata 867 - RUBIANA"), then rank by the code so "867" beats
+      // "1867" instead of coming back in arbitrary row order. Casts a wider
+      // net than the final list (candidates, not the display limit).
+      final rows = await _db
+          .customSelect(
+            'SELECT id, code, name, lat, lon FROM stops '
+            'WHERE code LIKE ? OR name LIKE ? COLLATE NOCASE LIMIT 60',
+            variables: [
+              drift.Variable.withString('%$query%'),
+              drift.Variable.withString('%$query%'),
+            ],
+          )
+          .get();
+      if (!mounted || query != _globalSearchQuery) return;
+      final q = query.toLowerCase();
+      rows.sort((a, b) {
+        final codeA = a.read<String?>('code') ?? '';
+        final codeB = b.read<String?>('code') ?? '';
+        final rankA = _searchMatchRank(codeA, q);
+        final rankB = _searchMatchRank(codeB, q);
+        if (rankA != rankB) return rankA.compareTo(rankB);
+        return codeA.length.compareTo(codeB.length);
+      });
+      setState(() {
+        _globalSearchStopResults = rows.take(15).toList();
+      });
+    } catch (e) {
+      debugPrint('Global stop search failed: $e');
+    }
+  }
+
+  // Selects every variant active today for this line and shows it on the
+  // map — the line then appears selected in the usual picker too, since
+  // both read from the same _selectedVariantKeys.
+  Future<void> _selectLineFromSearch(RouteGroup group) async {
+    final keys = _activeTodayVariantKeysForGroup(group);
+    _clearGlobalSearch();
+    if (keys.isEmpty) return;
+    await _setVariantsSelected(keys, true);
+  }
+
+  // Pans (and zooms in if needed) to the stop, turns on the palina-code
+  // badges so nearby stops are identifiable, highlights this one in red so
+  // it stands out among them, then opens its usual departures menu — unlike
+  // selecting a line, a stop search is explicitly meant to take the user there.
+  Future<void> _selectStopFromSearch(dynamic stopRow) async {
+    final id = stopRow.read<String>('id');
+    final lat = stopRow.read<double>('lat');
+    final lon = stopRow.read<double>('lon');
+    final point = LatLng(lat, lon);
+    final targetZoom = math.max(_currentZoom, _stopsZoomThreshold + 1);
+    _mapController.move(point, targetZoom);
+    _highlightedSearchStopId = id;
+    _showStopCodeBadges = true;
+    _showViewportStops = true;
+    setState(() {
+      _currentCenter = point;
+      _currentZoom = targetZoom;
+    });
+    _clearGlobalSearch();
+    await _loadStopsInViewport();
+    await _showStopOverview(id);
   }
 
   // Aggregates a line group's variants across every route that shares its
@@ -1413,7 +1656,9 @@ class _MapScreenFixedState extends State<MapScreenFixed> {
             stopCode: code,
             lat: lat,
             lon: lon,
-            pinColor: Colors.blueAccent,
+            pinColor: id == _highlightedSearchStopId
+                ? Colors.red
+                : Colors.blueAccent,
             onTap: () => _showStopOverview(id),
           ),
         );
