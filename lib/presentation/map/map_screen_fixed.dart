@@ -668,6 +668,37 @@ class _MapScreenFixedState extends State<MapScreenFixed> {
     return groups;
   }
 
+  // Line groups that currently have at least one selected variant, with the
+  // set of their selected variant keys and a display color — drives the
+  // "selected lines" chip strip in the picker so they can be spotted/cleared
+  // quickly regardless of the current filter or search text.
+  List<({String shortName, Set<String> variantKeys, Color color})>
+  _selectedLineChips() {
+    final result =
+        <({String shortName, Set<String> variantKeys, Color color})>[];
+    for (final group in _routeGroups) {
+      final keysForGroup = <String>{};
+      dynamic firstRoute;
+      for (final r in group.routes) {
+        final routeId = r.id as String;
+        for (final v in (_routeVariants[routeId] ?? [])) {
+          if (_selectedVariantKeys.contains(v.key)) {
+            keysForGroup.add(v.key);
+            firstRoute ??= r;
+          }
+        }
+      }
+      if (keysForGroup.isNotEmpty) {
+        result.add((
+          shortName: group.shortName,
+          variantKeys: keysForGroup,
+          color: _colorForRoute(firstRoute),
+        ));
+      }
+    }
+    return result;
+  }
+
   // Compare route short names numerically when possible so that '10' comes before '11' and '100' after '99'.
   // If both names have a leading number, compare those numbers first and fall back to suffix comparison.
   int _compareRouteShortName(String a, String b) {
@@ -1414,6 +1445,63 @@ class _MapScreenFixedState extends State<MapScreenFixed> {
     return (row.route?.longName as String?) ?? '';
   }
 
+  // Selects every variant matching _activeRouteFilter (respecting the agency
+  // dropdown), optionally restricted to variants active today. Shared by the
+  // modal's "Tutte" button and the quick "all active lines" FAB.
+  Future<void> _selectAllMatchingFilter({required bool onlyActive}) async {
+    final keysToSelect = <String>{};
+    for (final entry in _variantsByKey.entries) {
+      final v = entry.value;
+      final route = _routeById(v.routeId);
+      final agencyId = (route?.agencyId ?? '').toString();
+      final matchFilter =
+          (_activeRouteFilter == 'ALL') || (agencyId == _activeRouteFilter);
+      if (!matchFilter) continue;
+      if (onlyActive && !v.activeToday) continue;
+      keysToSelect.add(entry.key);
+    }
+    _selectedVariantKeys.addAll(keysToSelect);
+    for (final k in keysToSelect) {
+      final v = _variantsByKey[k];
+      if (v != null) await _loadVariantShape(v);
+    }
+    await _loadStopsForSelectedVariants();
+    _refreshRealtimeSnapshot();
+    if (mounted) setState(() {});
+  }
+
+  void _clearAllSelections() {
+    _selectedVariantKeys.clear();
+    _variantPointsMap.clear();
+    _variantColors.clear();
+    _selectedStopMarkers.clear();
+    _realtimeSnapshot = GtfsRealtimeSnapshot.empty;
+    if (mounted) setState(() {});
+  }
+
+  // Adds or removes a batch of variant keys (loading/unloading their shapes
+  // and refreshing stops+realtime once for the whole batch instead of once
+  // per key). Shared by the per-variant checkbox and the per-line "select
+  // all active variants" checkbox in the picker.
+  Future<void> _setVariantsSelected(Iterable<String> keys, bool select) async {
+    if (select) {
+      for (final k in keys) {
+        _selectedVariantKeys.add(k);
+        final v = _variantsByKey[k];
+        if (v != null) await _loadVariantShape(v);
+      }
+    } else {
+      for (final k in keys) {
+        _selectedVariantKeys.remove(k);
+        _variantPointsMap.remove(k);
+        _variantColors.remove(k);
+      }
+      if (mounted) setState(() {});
+    }
+    await _loadStopsForSelectedVariants();
+    _refreshRealtimeSnapshot();
+  }
+
   Future<void> _openRouteSelector() async {
     if (!mounted) return;
     _routeSearchQuery = '';
@@ -1490,8 +1578,29 @@ class _MapScreenFixedState extends State<MapScreenFixed> {
                                   const Text('Solo attive'),
                                   Switch(
                                     value: !_showAllVariants,
-                                    onChanged: (v) {
+                                    onChanged: (v) async {
                                       _showAllVariants = !v;
+                                      // Turning "Solo attive" on narrows what
+                                      // the list shows; deselect any variant
+                                      // that's no longer active so a selection
+                                      // made while it was off (e.g. via the
+                                      // per-line checkbox) doesn't linger
+                                      // invisible on the map.
+                                      if (v) {
+                                        final toRemove = _selectedVariantKeys
+                                            .where((k) {
+                                              final variant = _variantsByKey[k];
+                                              return variant != null &&
+                                                  !variant.activeToday;
+                                            })
+                                            .toList();
+                                        if (toRemove.isNotEmpty) {
+                                          await _setVariantsSelected(
+                                            toRemove,
+                                            false,
+                                          );
+                                        }
+                                      }
                                       setModalState(() {});
                                     },
                                   ),
@@ -1499,43 +1608,17 @@ class _MapScreenFixedState extends State<MapScreenFixed> {
                               ),
                               TextButton(
                                 onPressed: () async {
-                                  // select all variants matching the active filter (respecting 'Solo attive')
-                                  final keysToSelect = <String>{};
-                                  for (final entry in _variantsByKey.entries) {
-                                    final v = entry.value;
-                                    final route = _routeById(v.routeId);
-                                    final agencyId = (route?.agencyId ?? '')
-                                        .toString();
-                                    final matchFilter =
-                                        (_activeRouteFilter == 'ALL') ||
-                                        (agencyId == _activeRouteFilter);
-                                    if (!matchFilter) continue;
-                                    if (!_showAllVariants && !v.activeToday)
-                                      continue;
-                                    keysToSelect.add(entry.key);
-                                  }
-                                  _selectedVariantKeys.addAll(keysToSelect);
-                                  // load shapes and stops for newly selected variants
-                                  for (final k in keysToSelect) {
-                                    final v = _variantsByKey[k];
-                                    if (v != null) await _loadVariantShape(v);
-                                  }
-                                  await _loadStopsForSelectedVariants();
-                                  _refreshRealtimeSnapshot();
+                                  await _selectAllMatchingFilter(
+                                    onlyActive: !_showAllVariants,
+                                  );
                                   setModalState(() {});
                                 },
                                 child: const Text('Tutte'),
                               ),
                               TextButton(
                                 onPressed: () {
-                                  _selectedVariantKeys.clear();
-                                  _variantPointsMap.clear();
-                                  _variantColors.clear();
-                                  _selectedStopMarkers.clear();
-                                  _realtimeSnapshot =
-                                      GtfsRealtimeSnapshot.empty;
+                                  _clearAllSelections();
                                   setModalState(() {});
-                                  setState(() {});
                                 },
                                 child: const Text('Nessuna'),
                               ),
@@ -1552,6 +1635,56 @@ class _MapScreenFixedState extends State<MapScreenFixed> {
                             onChanged: (v) {
                               _routeSearchQuery = v.trim().toLowerCase();
                               setModalState(() {});
+                            },
+                          ),
+                          Builder(
+                            builder: (context) {
+                              final selectedChips = _selectedLineChips();
+                              if (selectedChips.isEmpty) {
+                                return const SizedBox.shrink();
+                              }
+                              return Padding(
+                                padding: const EdgeInsets.only(top: 8),
+                                child: SizedBox(
+                                  height: 44,
+                                  child: ListView.separated(
+                                    scrollDirection: Axis.horizontal,
+                                    itemCount: selectedChips.length,
+                                    separatorBuilder: (context, index) =>
+                                        const SizedBox(width: 8),
+                                    itemBuilder: (context, i) {
+                                      final chip = selectedChips[i];
+                                      return GestureDetector(
+                                        onTap: () async {
+                                          await _setVariantsSelected(
+                                            chip.variantKeys,
+                                            false,
+                                          );
+                                          setModalState(() {});
+                                        },
+                                        child: Tooltip(
+                                          message:
+                                              'Deseleziona linea ${chip.shortName}',
+                                          child: CircleAvatar(
+                                            radius: 20,
+                                            backgroundColor: chip.color,
+                                            child: Text(
+                                              chip.shortName,
+                                              style: const TextStyle(
+                                                color: Colors.white,
+                                                fontSize: 12,
+                                                fontWeight: FontWeight.bold,
+                                              ),
+                                              maxLines: 1,
+                                              overflow: TextOverflow.ellipsis,
+                                            ),
+                                          ),
+                                        ),
+                                      );
+                                    },
+                                  ),
+                                ),
+                              );
                             },
                           ),
                         ],
@@ -1624,7 +1757,48 @@ class _MapScreenFixedState extends State<MapScreenFixed> {
                               if (agList.isEmpty) {
                                 return const SizedBox.shrink();
                               }
+
+                              // Every variant key shown for this line — which
+                              // is already just the active ones when "Solo
+                              // attive" is on, or all of them (active and
+                              // not) when it's off — across every direction/
+                              // capolinea. One tap on the leading checkbox
+                              // selects them all, so the user doesn't need to
+                              // know or care how the line splits by
+                              // direction; expanding the tile still allows
+                              // picking a single one.
+                              final allVariantKeysForLine = <String>{
+                                for (final entry in agList)
+                                  ...(entry['variantKeys'] as Set<String>),
+                              };
+                              final selectedCount = allVariantKeysForLine
+                                  .where(
+                                    (k) => _selectedVariantKeys.contains(k),
+                                  )
+                                  .length;
+                              final bool? lineSelectionState =
+                                  allVariantKeysForLine.isEmpty ||
+                                      selectedCount == 0
+                                  ? false
+                                  : selectedCount ==
+                                        allVariantKeysForLine.length
+                                  ? true
+                                  : null;
+
                               return ExpansionTile(
+                                leading: Checkbox(
+                                  tristate: true,
+                                  value: lineSelectionState,
+                                  onChanged: allVariantKeysForLine.isEmpty
+                                      ? null
+                                      : (_) async {
+                                          await _setVariantsSelected(
+                                            allVariantKeysForLine,
+                                            lineSelectionState != true,
+                                          );
+                                          setModalState(() {});
+                                        },
+                                ),
                                 title: Text(
                                   group.longName != null
                                       ? '${group.shortName} - ${group.longName}'
@@ -1661,24 +1835,10 @@ class _MapScreenFixedState extends State<MapScreenFixed> {
                                   return CheckboxListTile(
                                     value: isSelected,
                                     onChanged: (val) async {
-                                      if (val == true) {
-                                        // add all underlying variant keys
-                                        for (final k in variantKeys) {
-                                          _selectedVariantKeys.add(k);
-                                          final v = _variantsByKey[k];
-                                          if (v != null)
-                                            await _loadVariantShape(v);
-                                        }
-                                      } else {
-                                        for (final k in variantKeys) {
-                                          _selectedVariantKeys.remove(k);
-                                          _variantPointsMap.remove(k);
-                                          _variantColors.remove(k);
-                                        }
-                                        setState(() {});
-                                      }
-                                      await _loadStopsForSelectedVariants();
-                                      _refreshRealtimeSnapshot();
+                                      await _setVariantsSelected(
+                                        variantKeys,
+                                        val == true,
+                                      );
                                       setModalState(() {});
                                     },
                                     title: Text(label),
