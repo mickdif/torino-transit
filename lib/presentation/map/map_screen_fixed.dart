@@ -11,6 +11,9 @@ import 'package:torino_transit/data/gtfs/gtfs_agency.dart';
 import 'package:torino_transit/data/realtime/gtfs_realtime.dart';
 import 'package:drift/drift.dart' as drift;
 
+// How the route selector filters variants by service calendar.
+enum _VariantDateFilter { today, all, specificDate }
+
 // Simple model for a route variant (route + service + shape)
 // key must be unique per variant e.g. '$routeId|$serviceId|$shapeId'
 class RouteVariant {
@@ -112,8 +115,16 @@ class _MapScreenFixedState extends State<MapScreenFixed> {
   // that we still keep variant selection empty on startup for simplicity.
   // Allowed values: 'ALL', 'U', 'E', or any other agency id present in the DB.
   String _activeRouteFilter = 'U';
-  bool _showAllVariants = false;
+  // Which variants the picker shows/lets you bulk-select: only those active
+  // today (default), every variant regardless of service calendar, or only
+  // those active on a specific chosen date.
+  _VariantDateFilter _variantDateFilter = _VariantDateFilter.today;
+  DateTime _variantFilterDate = DateTime.now();
   String _routeSearchQuery = '';
+  // Whether the picker's search field is expanded (it starts collapsed to a
+  // single magnifying-glass icon to save space).
+  bool _searchExpanded = false;
+  final FocusNode _routeSearchFocusNode = FocusNode();
 
   final GtfsRealtimeService _realtimeService = GtfsRealtimeService();
   Timer? _realtimeTimer;
@@ -143,6 +154,7 @@ class _MapScreenFixedState extends State<MapScreenFixed> {
     _viewportDebounceTimer?.cancel();
     _realtimeService.close();
     _db.close();
+    _routeSearchFocusNode.dispose();
     super.dispose();
   }
 
@@ -718,10 +730,16 @@ class _MapScreenFixedState extends State<MapScreenFixed> {
     return a.compareTo(b);
   }
 
-  // Agency ids for the route filter dropdown: 'U'/'E' first since they're the
-  // primary/default filters, then any others (e.g. 'F', 'T') alphabetically by name.
+  // Agency ids for the route filter dropdown: only agencies that actually
+  // have routes in this feed (e.g. Ferroviario currently has none, so it'd
+  // be a dead option), 'U'/'E' first since they're the primary/default
+  // filters, then any others alphabetically by name.
   List<String> _orderedAgencyIds() {
-    final ids = _agencyNames.keys.toList();
+    final agencyIdsWithRoutes = _routes
+        .map((r) => (r.agencyId ?? '').toString())
+        .where((id) => id.isNotEmpty)
+        .toSet();
+    final ids = _agencyNames.keys.where(agencyIdsWithRoutes.contains).toList();
     const priority = {'U': 0, 'E': 1};
     ids.sort((a, b) {
       final pa = priority[a];
@@ -732,6 +750,19 @@ class _MapScreenFixedState extends State<MapScreenFixed> {
       return (_agencyNames[a] ?? a).compareTo(_agencyNames[b] ?? b);
     });
     return ids;
+  }
+
+  // Short display label for the agency dropdown — agency.txt's own names are
+  // verbose ("GTT Servizio Urbano"); falls back to the full name for any
+  // agency not covered here.
+  String _shortAgencyLabel(String agencyId) {
+    const shortLabels = {
+      'U': 'Urbano',
+      'E': 'Extraurbano',
+      'F': 'Ferroviario',
+      'T': 'Turistico',
+    };
+    return shortLabels[agencyId] ?? (_agencyNames[agencyId] ?? agencyId);
   }
 
   Future<void> _loadVariantShape(RouteVariant v) async {
@@ -1445,9 +1476,70 @@ class _MapScreenFixedState extends State<MapScreenFixed> {
     return (row.route?.longName as String?) ?? '';
   }
 
+  // Whether a variant is active on an arbitrary date — unlike RouteVariant's
+  // own `activeToday`, which is baked in for "today" at load time, this can
+  // answer for any date the user picks, reusing the same GTFS service
+  // calendar logic (calendar.txt weekday pattern + calendar_dates.txt
+  // exceptions) that already backs "active today".
+  bool _isVariantActiveOn(RouteVariant v, DateTime date) {
+    if (v.serviceId == null || v.serviceId!.isEmpty) return true;
+    return _serviceCalendar?.isActive(v.serviceId!, date) ?? true;
+  }
+
+  // Whether a variant matches the picker's current date filter: always true
+  // in "all" mode, RouteVariant.activeToday in "today" mode (cheap, already
+  // computed), or a dynamic per-date check in "specific date" mode.
+  bool _variantMatchesDateFilter(RouteVariant v) {
+    switch (_variantDateFilter) {
+      case _VariantDateFilter.all:
+        return true;
+      case _VariantDateFilter.today:
+        return v.activeToday;
+      case _VariantDateFilter.specificDate:
+        return _isVariantActiveOn(v, _variantFilterDate);
+    }
+  }
+
+  // Removes any current selection that no longer matches the date filter —
+  // called whenever the filter mode/date changes, so a selection made under
+  // a looser filter (e.g. "tutte") doesn't linger invisible on the map once
+  // the filter narrows.
+  Future<void> _pruneSelectionsNotMatchingDateFilter() async {
+    if (_variantDateFilter == _VariantDateFilter.all) return;
+    final toRemove = _selectedVariantKeys.where((k) {
+      final v = _variantsByKey[k];
+      return v != null && !_variantMatchesDateFilter(v);
+    }).toList();
+    if (toRemove.isNotEmpty) {
+      await _setVariantsSelected(toRemove, false);
+    }
+  }
+
+  // Whether every variant currently matching the agency+date filters is
+  // already selected — drives the "seleziona tutte" icon's highlighted state
+  // (false if nothing matches, so it never looks "active" on an empty set).
+  bool _allMatchingFilterSelected() {
+    var foundAny = false;
+    for (final entry in _variantsByKey.entries) {
+      final v = entry.value;
+      final route = _routeById(v.routeId);
+      final agencyId = (route?.agencyId ?? '').toString();
+      final matchFilter =
+          (_activeRouteFilter == 'ALL') || (agencyId == _activeRouteFilter);
+      if (!matchFilter) continue;
+      if (_variantDateFilter != _VariantDateFilter.all &&
+          !_variantMatchesDateFilter(v)) {
+        continue;
+      }
+      foundAny = true;
+      if (!_selectedVariantKeys.contains(entry.key)) return false;
+    }
+    return foundAny;
+  }
+
   // Selects every variant matching _activeRouteFilter (respecting the agency
-  // dropdown), optionally restricted to variants active today. Shared by the
-  // modal's "Tutte" button and the quick "all active lines" FAB.
+  // dropdown), optionally restricted to variants matching the date filter.
+  // Shared by the modal's "Tutte" button and the quick "all active lines" FAB.
   Future<void> _selectAllMatchingFilter({required bool onlyActive}) async {
     final keysToSelect = <String>{};
     for (final entry in _variantsByKey.entries) {
@@ -1457,7 +1549,7 @@ class _MapScreenFixedState extends State<MapScreenFixed> {
       final matchFilter =
           (_activeRouteFilter == 'ALL') || (agencyId == _activeRouteFilter);
       if (!matchFilter) continue;
-      if (onlyActive && !v.activeToday) continue;
+      if (onlyActive && !_variantMatchesDateFilter(v)) continue;
       keysToSelect.add(entry.key);
     }
     _selectedVariantKeys.addAll(keysToSelect);
@@ -1505,6 +1597,7 @@ class _MapScreenFixedState extends State<MapScreenFixed> {
   Future<void> _openRouteSelector() async {
     if (!mounted) return;
     _routeSearchQuery = '';
+    _searchExpanded = false;
     await showModalBottomSheet(
       context: context,
       isScrollControlled: true,
@@ -1533,7 +1626,7 @@ class _MapScreenFixedState extends State<MapScreenFixed> {
                             children: [
                               Expanded(
                                 child: Text(
-                                  'Seleziona linee / variante',
+                                  'Linee',
                                   style: Theme.of(context).textTheme.titleLarge,
                                 ),
                               ),
@@ -1563,7 +1656,7 @@ class _MapScreenFixedState extends State<MapScreenFixed> {
                                   for (final id in _orderedAgencyIds())
                                     DropdownMenuItem(
                                       value: id,
-                                      child: Text(_agencyNames[id] ?? id),
+                                      child: Text(_shortAgencyLabel(id)),
                                     ),
                                 ],
                                 onChanged: (v) {
@@ -1572,71 +1665,161 @@ class _MapScreenFixedState extends State<MapScreenFixed> {
                                   setModalState(() {});
                                 },
                               ),
-                              Row(
-                                mainAxisSize: MainAxisSize.min,
-                                children: [
-                                  const Text('Solo attive'),
-                                  Switch(
-                                    value: !_showAllVariants,
-                                    onChanged: (v) async {
-                                      _showAllVariants = !v;
-                                      // Turning "Solo attive" on narrows what
-                                      // the list shows; deselect any variant
-                                      // that's no longer active so a selection
-                                      // made while it was off (e.g. via the
-                                      // per-line checkbox) doesn't linger
-                                      // invisible on the map.
-                                      if (v) {
-                                        final toRemove = _selectedVariantKeys
-                                            .where((k) {
-                                              final variant = _variantsByKey[k];
-                                              return variant != null &&
-                                                  !variant.activeToday;
-                                            })
-                                            .toList();
-                                        if (toRemove.isNotEmpty) {
-                                          await _setVariantsSelected(
-                                            toRemove,
-                                            false,
-                                          );
-                                        }
-                                      }
-                                      setModalState(() {});
-                                    },
+                              PopupMenuButton<String>(
+                                tooltip: 'Filtra per data',
+                                // Collapsed to just the icon by default (today,
+                                // the common case); shows a short label next
+                                // to it once the filter is narrowed/widened,
+                                // same idea as the collapsible search field.
+                                child: Padding(
+                                  padding: const EdgeInsets.symmetric(
+                                    vertical: 8,
+                                  ),
+                                  child: Row(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      Icon(
+                                        Icons.event,
+                                        color:
+                                            _variantDateFilter !=
+                                                _VariantDateFilter.today
+                                            ? Theme.of(
+                                                context,
+                                              ).colorScheme.primary
+                                            : null,
+                                      ),
+                                      if (_variantDateFilter ==
+                                          _VariantDateFilter.specificDate) ...[
+                                        const SizedBox(width: 4),
+                                        Text(
+                                          _formatDateShort(_variantFilterDate),
+                                        ),
+                                      ] else if (_variantDateFilter ==
+                                          _VariantDateFilter.all) ...[
+                                        const SizedBox(width: 4),
+                                        const Text('Tutte'),
+                                      ],
+                                    ],
+                                  ),
+                                ),
+                                itemBuilder: (context) => [
+                                  const PopupMenuItem(
+                                    value: 'today',
+                                    child: Text('Attive oggi'),
+                                  ),
+                                  const PopupMenuItem(
+                                    value: 'all',
+                                    child: Text('Tutte le varianti'),
+                                  ),
+                                  PopupMenuItem(
+                                    value: 'date',
+                                    child: Text(
+                                      _variantDateFilter ==
+                                              _VariantDateFilter.specificDate
+                                          ? _formatDateShort(_variantFilterDate)
+                                          : 'Scegli data...',
+                                    ),
                                   ),
                                 ],
+                                onSelected: (v) async {
+                                  if (v == 'today') {
+                                    _variantDateFilter =
+                                        _VariantDateFilter.today;
+                                  } else if (v == 'all') {
+                                    _variantDateFilter = _VariantDateFilter.all;
+                                  } else if (v == 'date') {
+                                    final now = DateTime.now();
+                                    final picked = await showDatePicker(
+                                      context: context,
+                                      initialDate: _variantFilterDate,
+                                      firstDate: DateTime(now.year - 1),
+                                      lastDate: DateTime(now.year + 1),
+                                    );
+                                    if (picked == null) return;
+                                    _variantFilterDate = picked;
+                                    _variantDateFilter =
+                                        _VariantDateFilter.specificDate;
+                                  }
+                                  // Narrowing the filter can leave previously
+                                  // selected variants outside its scope; drop
+                                  // them so nothing lingers invisible on the map.
+                                  await _pruneSelectionsNotMatchingDateFilter();
+                                  setModalState(() {});
+                                },
                               ),
-                              TextButton(
+                              IconButton(
+                                tooltip: 'Seleziona tutte le linee mostrate',
+                                icon: Icon(
+                                  Icons.playlist_add_check,
+                                  color: _allMatchingFilterSelected()
+                                      ? Theme.of(context).colorScheme.primary
+                                      : null,
+                                ),
                                 onPressed: () async {
                                   await _selectAllMatchingFilter(
-                                    onlyActive: !_showAllVariants,
+                                    onlyActive:
+                                        _variantDateFilter !=
+                                        _VariantDateFilter.all,
                                   );
                                   setModalState(() {});
                                 },
-                                child: const Text('Tutte'),
                               ),
-                              TextButton(
+                              IconButton(
+                                tooltip: 'Deseleziona tutte',
+                                icon: Icon(
+                                  Icons.playlist_remove,
+                                  color: _selectedVariantKeys.isNotEmpty
+                                      ? Theme.of(context).colorScheme.primary
+                                      : null,
+                                ),
                                 onPressed: () {
                                   _clearAllSelections();
                                   setModalState(() {});
                                 },
-                                child: const Text('Nessuna'),
                               ),
+                              if (!_searchExpanded)
+                                IconButton(
+                                  tooltip: 'Cerca linea',
+                                  icon: const Icon(Icons.search),
+                                  onPressed: () {
+                                    _searchExpanded = true;
+                                    setModalState(() {});
+                                    // autofocus alone can miss on a field that
+                                    // just entered the tree via setState; ask
+                                    // explicitly once it's actually built so
+                                    // the keyboard is ready with no extra tap.
+                                    WidgetsBinding.instance
+                                        .addPostFrameCallback((_) {
+                                          _routeSearchFocusNode.requestFocus();
+                                        });
+                                  },
+                                ),
                             ],
                           ),
-                          const SizedBox(height: 8),
-                          TextField(
-                            decoration: const InputDecoration(
-                              prefixIcon: Icon(Icons.search),
-                              labelText: 'Cerca linea',
-                              isDense: true,
-                              border: OutlineInputBorder(),
+                          if (_searchExpanded) const SizedBox(height: 8),
+                          if (_searchExpanded)
+                            TextField(
+                              focusNode: _routeSearchFocusNode,
+                              decoration: InputDecoration(
+                                prefixIcon: const Icon(Icons.search),
+                                labelText: 'Cerca linea',
+                                isDense: true,
+                                border: const OutlineInputBorder(),
+                                suffixIcon: IconButton(
+                                  icon: const Icon(Icons.close),
+                                  tooltip: 'Chiudi ricerca',
+                                  onPressed: () {
+                                    _routeSearchQuery = '';
+                                    _searchExpanded = false;
+                                    setModalState(() {});
+                                  },
+                                ),
+                              ),
+                              onChanged: (v) {
+                                _routeSearchQuery = v.trim().toLowerCase();
+                                setModalState(() {});
+                              },
                             ),
-                            onChanged: (v) {
-                              _routeSearchQuery = v.trim().toLowerCase();
-                              setModalState(() {});
-                            },
-                          ),
                           Builder(
                             builder: (context) {
                               final selectedChips = _selectedLineChips();
@@ -1722,9 +1905,7 @@ class _MapScreenFixedState extends State<MapScreenFixed> {
                                 }
                                 final routeId = r.id as String;
                                 final variants = (_routeVariants[routeId] ?? [])
-                                    .where(
-                                      (v) => _showAllVariants || v.activeToday,
-                                    );
+                                    .where(_variantMatchesDateFilter);
                                 for (final v in variants) {
                                   final agKey =
                                       '${v.serviceId ?? ''}|${v.shapeId ?? ''}|${v.label}';
@@ -1734,7 +1915,6 @@ class _MapScreenFixedState extends State<MapScreenFixed> {
                                       'label': v.label,
                                       'routeIds': <String>{},
                                       'variantKeys': <String>{},
-                                      'activeToday': false,
                                       'shapeId': v.shapeId,
                                       'serviceId': v.serviceId,
                                     },
@@ -1745,9 +1925,6 @@ class _MapScreenFixedState extends State<MapScreenFixed> {
                                   (entry['variantKeys'] as Set<String>).add(
                                     v.key,
                                   );
-                                  entry['activeToday'] =
-                                      (entry['activeToday'] as bool) ||
-                                      v.activeToday;
                                 }
                               }
 
@@ -1804,9 +1981,6 @@ class _MapScreenFixedState extends State<MapScreenFixed> {
                                       ? '${group.shortName} - ${group.longName}'
                                       : group.shortName,
                                 ),
-                                subtitle: _showAllVariants
-                                    ? null
-                                    : const Text('Solo varianti attive oggi'),
                                 children: agList.map((entry) {
                                   final label = entry['label'] as String;
                                   final variantKeys =
@@ -1842,11 +2016,6 @@ class _MapScreenFixedState extends State<MapScreenFixed> {
                                       setModalState(() {});
                                     },
                                     title: Text(label),
-                                    subtitle: Text(
-                                      entry['activeToday'] as bool
-                                          ? 'attiva oggi'
-                                          : 'non attiva oggi',
-                                    ),
                                     secondary: Column(
                                       mainAxisSize: MainAxisSize.min,
                                       children: [
@@ -2507,6 +2676,10 @@ class _MapScreenFixedState extends State<MapScreenFixed> {
   String _formatClock(DateTime dt) {
     final local = dt.toLocal();
     return '${local.hour.toString().padLeft(2, '0')}:${local.minute.toString().padLeft(2, '0')}';
+  }
+
+  String _formatDateShort(DateTime dt) {
+    return '${dt.day.toString().padLeft(2, '0')}/${dt.month.toString().padLeft(2, '0')}/${dt.year}';
   }
 
   int _parseGtfsTime(String timeStr) {
