@@ -103,9 +103,6 @@ class _MapScreenFixedState extends State<MapScreenFixed> {
   // Zoom threshold above which stop markers are shown
   final double _stopsZoomThreshold = 15.0;
 
-  // When true, stop markers render as badges showing the stop's code (the
-  // "palina" number on the physical sign) instead of a plain pin.
-  bool _showStopCodeBadges = false;
   // Whether real-time vehicle positions are drawn on the map.
   bool _showLiveVehicles = true;
 
@@ -482,28 +479,10 @@ class _MapScreenFixedState extends State<MapScreenFixed> {
             ),
           ),
 
-          // Button to toggle showing each visible stop's palina/code number
-          Positioned(
-            left: 12,
-            top: 132,
-            child: FloatingActionButton(
-              heroTag: 'stop_code_badges',
-              mini: true,
-              backgroundColor: _showStopCodeBadges
-                  ? Theme.of(context).colorScheme.primary
-                  : null,
-              foregroundColor: _showStopCodeBadges
-                  ? Theme.of(context).colorScheme.onPrimary
-                  : null,
-              onPressed: _toggleStopCodeBadges,
-              child: const Icon(Icons.confirmation_number_outlined),
-            ),
-          ),
-
           // Button to toggle showing live vehicle positions on the map
           Positioned(
             left: 12,
-            top: 192,
+            top: 132,
             child: FloatingActionButton(
               heroTag: 'live_vehicles',
               mini: true,
@@ -903,10 +882,10 @@ class _MapScreenFixedState extends State<MapScreenFixed> {
     await _setVariantsSelected(keys, true);
   }
 
-  // Pans (and zooms in if needed) to the stop, turns on the palina-code
-  // badges so nearby stops are identifiable, highlights this one in red so
-  // it stands out among them, then opens its usual departures menu — unlike
-  // selecting a line, a stop search is explicitly meant to take the user there.
+  // Pans (and zooms in if needed) to the stop (palina-code badges are always
+  // shown), highlights this one in red so it stands out among them, then
+  // opens its usual departures menu — unlike selecting a line, a stop search
+  // is explicitly meant to take the user there.
   Future<void> _selectStopFromSearch(dynamic stopRow) async {
     final id = stopRow.read<String>('id');
     final lat = stopRow.read<double>('lat');
@@ -915,7 +894,6 @@ class _MapScreenFixedState extends State<MapScreenFixed> {
     final targetZoom = math.max(_currentZoom, _stopsZoomThreshold + 1);
     _mapController.move(point, targetZoom);
     _highlightedSearchStopId = id;
-    _showStopCodeBadges = true;
     _showViewportStops = true;
     setState(() {
       _currentCenter = point;
@@ -1328,6 +1306,131 @@ class _MapScreenFixedState extends State<MapScreenFixed> {
     return Colors.purple;
   }
 
+  // Distinct pictogram per mode so bus/tram/metro read at a glance without
+  // relying on color alone.
+  IconData _iconForRoute(dynamic route) {
+    if (route == null) return Icons.directions_bus;
+    if (_routeIsMetro(route)) return Icons.subway;
+    if (_routeIsTram(route)) return Icons.tram;
+    return Icons.directions_bus;
+  }
+
+  // Initial bearing from [from] to [to], in degrees clockwise from north —
+  // standard great-circle formula (accurate enough at city scale).
+  double _bearingDegrees(LatLng from, LatLng to) {
+    final lat1 = from.latitude * math.pi / 180;
+    final lat2 = to.latitude * math.pi / 180;
+    final dLon = (to.longitude - from.longitude) * math.pi / 180;
+    final y = math.sin(dLon) * math.cos(lat2);
+    final x =
+        math.cos(lat1) * math.sin(lat2) -
+        math.sin(lat1) * math.cos(lat2) * math.cos(dLon);
+    final bearingRad = math.atan2(y, x);
+    return (bearingRad * 180 / math.pi + 360) % 360;
+  }
+
+  // Direction of travel derived from the route's own shape rather than the
+  // GPS-reported bearing: movement along a line is inherently one-way (each
+  // direction has its own shape, walked in sequence order), so the local
+  // tangent where the vehicle sits on its shape is a stable heading — no
+  // jitter from GPS noise at turns/intersections like raw bearing has.
+  // Only works for routes with a selected variant (its shape is already
+  // loaded); tries every selected variant of the vehicle's route and picks
+  // whichever shape the vehicle actually sits closest to.
+  double? _pathBearingForVehicle(GtfsRealtimeVehiclePosition vehicle) {
+    final routeId = vehicle.routeId;
+    final lat = vehicle.latitude;
+    final lon = vehicle.longitude;
+    if (routeId == null || lat == null || lon == null) return null;
+    final vehiclePoint = LatLng(lat, lon);
+
+    List<LatLng>? bestShape;
+    int bestSegment = -1;
+    double bestDistance = double.infinity;
+    for (final key in _selectedVariantKeys) {
+      final variant = _variantsByKey[key];
+      if (variant == null || variant.routeId != routeId) continue;
+      final shapePoints = _variantPointsMap[key];
+      if (shapePoints == null || shapePoints.length < 2) continue;
+      final proj = _projectPointOntoShape(shapePoints, vehiclePoint);
+      if (proj.point != null && proj.distanceMeters < bestDistance) {
+        bestDistance = proj.distanceMeters;
+        bestShape = shapePoints;
+        bestSegment = proj.segmentIndex;
+      }
+    }
+    // Ignore obviously-wrong matches (e.g. a stale/misrouted vehicle far
+    // from any of this route's shapes).
+    if (bestShape == null || bestDistance > 300.0) return null;
+    return _bearingDegrees(bestShape[bestSegment], bestShape[bestSegment + 1]);
+  }
+
+  // Colored circular line badge shared by the departure panels (stop
+  // overview, next-departures) and the picker's chip grid, so a line reads
+  // the same way everywhere: category color, midnight-blue + yellow border
+  // for night lines.
+  Widget _buildRouteBadge(
+    dynamic route,
+    String label, {
+    double size = 36,
+    double fontSize = 12,
+  }) {
+    final isNight = route != null ? _routeIsNight(route) : false;
+    final color = isNight ? _nightLineFillColor : _colorForRoute(route);
+    return Container(
+      width: size,
+      height: size,
+      alignment: Alignment.center,
+      decoration: BoxDecoration(
+        shape: BoxShape.circle,
+        color: color,
+        border: isNight
+            ? Border.all(color: _nightLineBorderColor, width: 2)
+            : null,
+      ),
+      child: Text(
+        label,
+        textAlign: TextAlign.center,
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,
+        style: TextStyle(
+          color: Colors.white,
+          fontWeight: FontWeight.bold,
+          fontSize: fontSize,
+        ),
+      ),
+    );
+  }
+
+  // Small pill badge for a stop's palina code, matching how it's rendered as
+  // an on-map marker (blueAccent pill, white bold text) for visual continuity.
+  Widget _buildStopCodeBadge(String code) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+      decoration: BoxDecoration(
+        color: Colors.blueAccent,
+        borderRadius: BorderRadius.circular(12),
+      ),
+      child: Text(
+        code,
+        style: const TextStyle(
+          color: Colors.white,
+          fontWeight: FontWeight.bold,
+          fontSize: 12,
+        ),
+      ),
+    );
+  }
+
+  // "27 - via Anglesio - via Bertola" if the group's route has a long_name,
+  // otherwise just "27".
+  String _lineGroupTitle(String shortName, List<_DepartureRow> rows) {
+    final longName = rows.isNotEmpty
+        ? rows.first.route?.longName as String?
+        : null;
+    return longName != null ? '$shortName - $longName' : shortName;
+  }
+
   Set<String> _selectedRouteIds() {
     final ids = <String>{};
     for (final key in _selectedVariantKeys) {
@@ -1358,6 +1461,9 @@ class _MapScreenFixedState extends State<MapScreenFixed> {
                   vehicle.vehicleId ??
                   routeId)
               .toString();
+      // Prefer the route-shape tangent (stable, no GPS jitter) over the raw
+      // reported bearing; fall back to the latter if the shape isn't loaded.
+      final bearing = _pathBearingForVehicle(vehicle) ?? vehicle.bearing;
 
       markers.add(
         Marker(
@@ -1370,7 +1476,36 @@ class _MapScreenFixedState extends State<MapScreenFixed> {
               onTap: () {
                 // TODO: optional vehicle detail sheet.
               },
-              child: Icon(Icons.directions_bus, color: color, size: 34),
+              child: Stack(
+                clipBehavior: Clip.none,
+                children: [
+                  Icon(_iconForRoute(route), color: color, size: 34),
+                  // Small separate indicator for direction of travel — the
+                  // main pictogram stays upright and legible, only this
+                  // rotates, so it never looks tilted along a curvy route.
+                  if (bearing != null)
+                    Positioned(
+                      top: -2,
+                      right: -2,
+                      child: Transform.rotate(
+                        angle: bearing * math.pi / 180,
+                        child: Container(
+                          width: 16,
+                          height: 16,
+                          decoration: const BoxDecoration(
+                            color: Colors.white,
+                            shape: BoxShape.circle,
+                          ),
+                          child: const Icon(
+                            Icons.navigation,
+                            size: 12,
+                            color: Colors.black87,
+                          ),
+                        ),
+                      ),
+                    ),
+                ],
+              ),
             ),
           ),
         ),
@@ -1503,9 +1638,9 @@ class _MapScreenFixedState extends State<MapScreenFixed> {
     }
   }
 
-  // Builds either a plain pin or, when _showStopCodeBadges is on, a compact
-  // badge showing the stop's palina code (falls back to the plain pin if the
-  // stop has no code).
+  // Stop markers always show the palina code badge — this is now the
+  // standard way stops are represented on the map (falls back to a plain
+  // pin only if the stop has no code).
   Marker _buildStopMarker({
     required String stopId,
     required String? stopCode,
@@ -1514,7 +1649,7 @@ class _MapScreenFixedState extends State<MapScreenFixed> {
     required Color pinColor,
     required VoidCallback onTap,
   }) {
-    if (_showStopCodeBadges && stopCode != null && stopCode.isNotEmpty) {
+    if (stopCode != null && stopCode.isNotEmpty) {
       // Size the badge to the code instead of truncating it — palina codes
       // are short, so this stays compact while still showing the whole thing.
       final width = (stopCode.length * 7.0 + 16).clamp(28.0, 60.0);
@@ -1555,15 +1690,6 @@ class _MapScreenFixedState extends State<MapScreenFixed> {
         child: Icon(Icons.location_on, color: pinColor, size: 28),
       ),
     );
-  }
-
-  Future<void> _toggleStopCodeBadges() async {
-    _showStopCodeBadges = !_showStopCodeBadges;
-    if (mounted) setState(() {});
-    // Markers are built once per load, not rebuilt reactively, so refresh
-    // whichever stop markers are currently visible to pick up the new mode.
-    if (_showViewportStops) await _loadStopsInViewport();
-    if (_selectedVariantKeys.isNotEmpty) await _loadStopsForSelectedVariants();
   }
 
   Future<void> _toggleViewportStops() async {
@@ -1751,6 +1877,27 @@ class _MapScreenFixedState extends State<MapScreenFixed> {
     if (mounted) setState(() {});
   }
 
+  // "Vedi linea": selects every variant active today for this line's group
+  // (shared shortName across routes/agencies) and closes the stop menu so the
+  // map — already updated underneath — is immediately visible.
+  Future<void> _viewLineFromStopMenu(
+    BuildContext sheetContext,
+    String shortName,
+  ) async {
+    RouteGroup? group;
+    for (final g in _routeGroups) {
+      if (g.shortName == shortName) {
+        group = g;
+        break;
+      }
+    }
+    if (group == null) return;
+    final keys = _activeTodayVariantKeysForGroup(group);
+    if (keys.isEmpty) return;
+    await _setVariantsSelected(keys, true);
+    if (sheetContext.mounted) Navigator.of(sheetContext).pop();
+  }
+
   Future<void> _showStopOverview(String stopId) async {
     // Similar to _showNextDepartures but grouped per line (route shortName)
     final now = DateTime.now();
@@ -1832,80 +1979,176 @@ class _MapScreenFixedState extends State<MapScreenFixed> {
       // constraints so the internal SingleChildScrollView can scroll safely.
       isScrollControlled: true,
       builder: (ctx) {
-        return Padding(
-          padding: const EdgeInsets.all(16.0),
-          child: SingleChildScrollView(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(stop.name, style: Theme.of(context).textTheme.titleLarge),
-                const SizedBox(height: 8),
-                for (final entry in groups.entries)
-                  ExpansionTile(
-                    title: Text(
-                      entry.key,
-                      style: Theme.of(context).textTheme.titleMedium,
-                    ),
-                    children: entry.value.take(6).map<Widget>((row) {
-                      final isPast = _sortDepartureTime(
-                        row,
-                      ).isBefore(now.subtract(_pastTolerance));
-                      final tripId = row.stopTime.tripId;
-                      final hasVehicle = _findVehicleForTrip(tripId) != null;
-                      return ListTile(
-                        dense: true,
-                        enabled: hasVehicle,
-                        title: Text(
-                          row.estimatedTime != null
-                              ? _formatClock(row.estimatedTime!)
-                              : _formatClock(row.scheduledTime),
-                          style: isPast
-                              ? const TextStyle(color: Colors.grey)
-                              : null,
-                        ),
-                        subtitle: isPast
-                            ? const Text('Corsa passata')
-                            : Text(_departureDirectionLabel(row)),
-                        onTap: !hasVehicle
-                            ? null
-                            : () async {
-                                final routeId =
-                                    row.trip?.routeId ??
-                                    row.route?.id ??
-                                    row.trip?.routeId;
-                                // Highlight and select route variants
-                                _highlightedTripId = tripId;
-                                // try to capture shapeId for the trip so we can split the polyline
-                                try {
-                                  _highlightedShapeId =
-                                      row.trip?.shapeId as String?;
-                                } catch (_) {
-                                  _highlightedShapeId = null;
-                                }
-                                _highlightedTripPosition = LatLng(
-                                  stop.lat,
-                                  stop.lon,
-                                );
-                                if (routeId != null) {
-                                  await _selectVariantsForRoute(routeId);
-                                }
-                                setState(() {});
+        // How many rows are shown per line group ("mostra altre" adds 5 at a
+        // time); collapsing a group's tile resets its entry, so reopening it
+        // starts back at the default 3 — local to this sheet.
+        final shownCountByGroup = <String, int>{};
+        return StatefulBuilder(
+          builder: (ctx2, setModalState) {
+            // Cap the height so the sheet never reaches the very top of the
+            // screen, even fully expanded with every group showing all its
+            // rows — matches the line picker's own max size.
+            return ConstrainedBox(
+              constraints: BoxConstraints(
+                maxHeight: MediaQuery.of(ctx2).size.height * 0.85,
+              ),
+              child: Padding(
+                padding: const EdgeInsets.all(16.0),
+                child: SingleChildScrollView(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        crossAxisAlignment: CrossAxisAlignment.center,
+                        children: [
+                          Expanded(
+                            child: Text(
+                              stop.name,
+                              style: Theme.of(context).textTheme.titleLarge,
+                            ),
+                          ),
+                          if (stop.code != null) ...[
+                            const SizedBox(width: 8),
+                            _buildStopCodeBadge(stop.code!),
+                          ],
+                          IconButton(
+                            icon: const Icon(Icons.close),
+                            tooltip: 'Chiudi',
+                            onPressed: () => Navigator.of(ctx2).pop(),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 8),
+                      for (final entry in groups.entries)
+                        ExpansionTile(
+                          // Collapsing forgets how far this line was
+                          // expanded, so reopening it starts back at 3 —
+                          // "mostra altre" progress isn't meant to persist.
+                          onExpansionChanged: (expanded) {
+                            if (!expanded) {
+                              setModalState(() {
+                                shownCountByGroup.remove(entry.key);
+                              });
+                            }
+                          },
+                          leading: _buildRouteBadge(
+                            entry.value.isNotEmpty
+                                ? entry.value.first.route
+                                : null,
+                            entry.key,
+                          ),
+                          title: Row(
+                            children: [
+                              Expanded(
+                                child: Text(
+                                  _lineGroupTitle(entry.key, entry.value),
+                                  style: Theme.of(
+                                    context,
+                                  ).textTheme.titleMedium,
+                                ),
+                              ),
+                              IconButton(
+                                icon: const Icon(Icons.route),
+                                tooltip: 'Vedi linea sulla mappa',
+                                onPressed: () =>
+                                    _viewLineFromStopMenu(ctx2, entry.key),
+                              ),
+                            ],
+                          ),
+                          children: [
+                            ...(() {
+                              final shown = shownCountByGroup[entry.key] ?? 3;
+                              return shown >= entry.value.length
+                                  ? entry.value
+                                  : _pickDisplayRows(
+                                      entry.value,
+                                      now,
+                                      count: shown,
+                                    );
+                            }()).map<Widget>((row) {
+                              final isPast = _sortDepartureTime(
+                                row,
+                              ).isBefore(now.subtract(_pastTolerance));
+                              final tripId = row.stopTime.tripId;
+                              final hasVehicle =
+                                  _findVehicleForTrip(tripId) != null;
+                              return ListTile(
+                                dense: true,
+                                enabled: hasVehicle,
+                                title: Text(
+                                  row.estimatedTime != null
+                                      ? _formatClock(row.estimatedTime!)
+                                      : _formatClock(row.scheduledTime),
+                                  style: isPast
+                                      ? const TextStyle(color: Colors.grey)
+                                      : null,
+                                ),
+                                subtitle: isPast
+                                    ? const Text('Corsa passata')
+                                    : Text(_minutesUntilLabel(row, now)),
+                                onTap: !hasVehicle
+                                    ? null
+                                    : () async {
+                                        final routeId =
+                                            row.trip?.routeId ??
+                                            row.route?.id ??
+                                            row.trip?.routeId;
+                                        // Highlight and select route variants
+                                        _highlightedTripId = tripId;
+                                        // try to capture shapeId for the trip so we can split the polyline
+                                        try {
+                                          _highlightedShapeId =
+                                              row.trip?.shapeId as String?;
+                                        } catch (_) {
+                                          _highlightedShapeId = null;
+                                        }
+                                        _highlightedTripPosition = LatLng(
+                                          stop.lat,
+                                          stop.lon,
+                                        );
+                                        if (routeId != null) {
+                                          await _selectVariantsForRoute(
+                                            routeId,
+                                          );
+                                        }
+                                        setState(() {});
 
-                                final moved = await _moveMapToVehicleForTrip(
-                                  tripId,
-                                );
-                                if (moved) {
-                                  // center is already updated by _moveMapToVehicleForTrip
-                                  _highlightedTripPosition = _currentCenter;
-                                  if (mounted) Navigator.of(context).pop();
-                                }
-                              },
-                      );
-                    }).toList(),
+                                        final moved =
+                                            await _moveMapToVehicleForTrip(
+                                              tripId,
+                                            );
+                                        if (moved) {
+                                          // center is already updated by _moveMapToVehicleForTrip
+                                          _highlightedTripPosition =
+                                              _currentCenter;
+                                          if (ctx2.mounted) {
+                                            Navigator.of(ctx2).pop();
+                                          }
+                                        }
+                                      },
+                              );
+                            }),
+                            if ((shownCountByGroup[entry.key] ?? 3) <
+                                entry.value.length)
+                              TextButton(
+                                onPressed: () => setModalState(() {
+                                  final current =
+                                      shownCountByGroup[entry.key] ?? 3;
+                                  shownCountByGroup[entry.key] = math.min(
+                                    current + 5,
+                                    entry.value.length,
+                                  );
+                                }),
+                                child: const Text('Mostra altre corse'),
+                              ),
+                          ],
+                        ),
+                    ],
                   ),
-              ],
-            ),
-          ),
+                ),
+              ),
+            );
+          },
         );
       },
     );
@@ -1933,10 +2176,14 @@ class _MapScreenFixedState extends State<MapScreenFixed> {
   // Prefer the trip's headsign (destination shown on the vehicle, e.g. "MARONCELLI")
   // over the route's long_name, which describes the whole line rather than this
   // specific direction/run.
-  String _departureDirectionLabel(_DepartureRow row) {
-    final headsign = (row.trip?.headsign as String?)?.trim();
-    if (headsign != null && headsign.isNotEmpty) return headsign;
-    return (row.route?.longName as String?) ?? '';
+  // "tra 3min" countdown for an upcoming row — replaces the headsign, which
+  // is usually a terminus stop's own name and read as clutter once the row
+  // is already grouped under its line.
+  String _minutesUntilLabel(_DepartureRow row, DateTime now) {
+    final target = row.estimatedTime ?? row.scheduledTime;
+    final diff = target.difference(now).inMinutes;
+    if (diff <= 0) return 'in arrivo';
+    return 'tra ${diff}min';
   }
 
   // Whether a variant is active on an arbitrary date — unlike RouteVariant's
@@ -2589,35 +2836,22 @@ class _MapScreenFixedState extends State<MapScreenFixed> {
     }
 
     rows.sort((a, b) => _sortDepartureTime(a).compareTo(_sortDepartureTime(b)));
-    final selectedRows = <_DepartureRow>[];
-    final futureRows = rows
-        .where(
-          (row) =>
-              !_sortDepartureTime(row).isBefore(now.subtract(_pastTolerance)),
-        )
-        .toList();
-    selectedRows.addAll(futureRows.take(3));
-    if (selectedRows.length < 3) {
-      for (final row in rows) {
-        if (selectedRows.contains(row)) continue;
-        selectedRows.add(row);
-        if (selectedRows.length >= 3) break;
-      }
-    }
+    final selectedRows = _pickDisplayRows(rows, now);
 
     final widgets = <Widget>[];
     for (final row in selectedRows) {
-      final routeLabel = row.route?.shortName ?? row.trip?.routeId ?? 'linea';
+      final routeLabel = (row.route?.shortName ?? row.trip?.routeId ?? 'linea')
+          .toString();
       final scheduledLabel = _formatClock(row.scheduledTime);
       final estimatedLabel = row.estimatedTime != null
           ? _formatClock(row.estimatedTime!)
           : null;
       final labelText =
           (estimatedLabel != null && estimatedLabel != scheduledLabel)
-          ? '$routeLabel • $scheduledLabel → $estimatedLabel${_delaySuffix(row)}'
+          ? '$scheduledLabel → $estimatedLabel${_delaySuffix(row)}'
           : (estimatedLabel != null
-                ? '$routeLabel • $estimatedLabel${_delaySuffix(row)}'
-                : '$routeLabel • $scheduledLabel (programmato)');
+                ? '$estimatedLabel${_delaySuffix(row)}'
+                : '$scheduledLabel (programmato)');
 
       final isPast = _sortDepartureTime(
         row,
@@ -2628,13 +2862,19 @@ class _MapScreenFixedState extends State<MapScreenFixed> {
       widgets.add(
         ListTile(
           enabled: hasVehicle,
+          leading: _buildRouteBadge(
+            row.route,
+            routeLabel,
+            size: 32,
+            fontSize: 11,
+          ),
           title: Text(
             labelText,
             style: isPast ? const TextStyle(color: Colors.grey) : null,
           ),
           subtitle: isPast
               ? const Text('Corsa passata')
-              : Text(_departureDirectionLabel(row)),
+              : Text(_minutesUntilLabel(row, now)),
           onTap: !hasVehicle
               ? null
               : () async {
@@ -2701,9 +2941,20 @@ class _MapScreenFixedState extends State<MapScreenFixed> {
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Text(
-                'Prossime corse',
-                style: Theme.of(context).textTheme.titleLarge,
+              Row(
+                crossAxisAlignment: CrossAxisAlignment.center,
+                children: [
+                  Expanded(
+                    child: Text(
+                      stop?.name ?? 'Prossime corse',
+                      style: Theme.of(context).textTheme.titleLarge,
+                    ),
+                  ),
+                  if (stop?.code != null) ...[
+                    const SizedBox(width: 8),
+                    _buildStopCodeBadge(stop!.code!),
+                  ],
+                ],
               ),
               if (_lastRealtimeFetch != null)
                 Padding(
@@ -3016,6 +3267,32 @@ class _MapScreenFixedState extends State<MapScreenFixed> {
 
   DateTime _sortDepartureTime(_DepartureRow row) =>
       row.estimatedTime ?? row.scheduledTime;
+
+  // Picks up to [count] rows centered on "now": as many future ones as fit
+  // first, backfilling with the closest past ones (not the day's earliest —
+  // [rows] must already be chronologically sorted) if fewer than [count]
+  // are still upcoming. Shared by the stop overview and next-departures panels.
+  List<_DepartureRow> _pickDisplayRows(
+    List<_DepartureRow> sortedRows,
+    DateTime now, {
+    int count = 3,
+  }) {
+    final future = <_DepartureRow>[];
+    final past = <_DepartureRow>[];
+    for (final row in sortedRows) {
+      if (_sortDepartureTime(row).isBefore(now.subtract(_pastTolerance))) {
+        past.add(row);
+      } else {
+        future.add(row);
+      }
+    }
+    if (future.length >= count) return future.take(count).toList();
+    final needed = count - future.length;
+    final fromPast = past.length > needed
+        ? past.sublist(past.length - needed)
+        : past;
+    return [...fromPast, ...future];
+  }
 
   String _delaySuffix(_DepartureRow row) {
     if (row.estimatedTime == null) return '';
