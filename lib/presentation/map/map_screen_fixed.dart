@@ -1454,7 +1454,10 @@ class _MapScreenFixedState extends State<MapScreenFixed> {
       if (lat == null || lon == null) continue;
 
       final route = _routeById(routeId);
-      final color = _colorForRoute(route);
+      final isNight = route != null ? _routeIsNight(route) : false;
+      // Same fill/border language as the line and stop-code badges, so a
+      // vehicle reads as "that badge, on the move" instead of a new motif.
+      final color = isNight ? _nightLineFillColor : _colorForRoute(route);
       final label =
           (route?.shortName ??
                   vehicle.vehicleLabel ??
@@ -1467,8 +1470,8 @@ class _MapScreenFixedState extends State<MapScreenFixed> {
 
       markers.add(
         Marker(
-          width: 46,
-          height: 46,
+          width: 56,
+          height: 56,
           point: LatLng(lat, lon),
           builder: (ctx) => Tooltip(
             message: 'Mezzo $label',
@@ -1478,8 +1481,33 @@ class _MapScreenFixedState extends State<MapScreenFixed> {
               },
               child: Stack(
                 clipBehavior: Clip.none,
+                alignment: Alignment.center,
                 children: [
-                  Icon(_iconForRoute(route), color: color, size: 34),
+                  Container(
+                    width: 44,
+                    height: 44,
+                    alignment: Alignment.center,
+                    decoration: BoxDecoration(
+                      shape: BoxShape.circle,
+                      color: color,
+                      border: Border.all(
+                        color: isNight ? _nightLineBorderColor : Colors.white,
+                        width: 2.5,
+                      ),
+                      boxShadow: const [
+                        BoxShadow(
+                          color: Colors.black38,
+                          blurRadius: 3,
+                          offset: Offset(0, 1),
+                        ),
+                      ],
+                    ),
+                    child: Icon(
+                      _iconForRoute(route),
+                      color: Colors.white,
+                      size: 24,
+                    ),
+                  ),
                   // Small separate indicator for direction of travel — the
                   // main pictogram stays upright and legible, only this
                   // rotates, so it never looks tilted along a curvy route.
@@ -1490,15 +1518,18 @@ class _MapScreenFixedState extends State<MapScreenFixed> {
                       child: Transform.rotate(
                         angle: bearing * math.pi / 180,
                         child: Container(
-                          width: 16,
-                          height: 16,
+                          width: 18,
+                          height: 18,
                           decoration: const BoxDecoration(
                             color: Colors.white,
                             shape: BoxShape.circle,
+                            boxShadow: [
+                              BoxShadow(color: Colors.black38, blurRadius: 2),
+                            ],
                           ),
                           child: const Icon(
                             Icons.navigation,
-                            size: 12,
+                            size: 13,
                             color: Colors.black87,
                           ),
                         ),
