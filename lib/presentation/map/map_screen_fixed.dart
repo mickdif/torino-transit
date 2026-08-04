@@ -3,6 +3,7 @@ import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 import 'package:flutter_map/flutter_map.dart';
+import 'package:geolocator/geolocator.dart';
 import 'package:latlong2/latlong.dart';
 import 'package:torino_transit/data/local/database.dart';
 import 'package:torino_transit/data/gtfs/gtfs_importer.dart';
@@ -24,6 +25,12 @@ class RouteVariant {
   final int shapeCount;
   final String label;
   final bool activeToday;
+  // Earliest/latest scheduled departure across this variant's trips, in GTFS
+  // seconds-since-midnight (can exceed 86400 for after-midnight service).
+  // Null when unknown (e.g. the no-trips fallback variant) — treated as
+  // "always running" rather than filtered out.
+  final int? firstDepartureSecs;
+  final int? lastDepartureSecs;
   RouteVariant({
     required this.key,
     required this.routeId,
@@ -32,6 +39,8 @@ class RouteVariant {
     required this.shapeCount,
     required this.label,
     required this.activeToday,
+    this.firstDepartureSecs,
+    this.lastDepartureSecs,
   });
 }
 
@@ -95,6 +104,11 @@ class _MapScreenFixedState extends State<MapScreenFixed> {
   // Map variantKey -> display color
   final Map<String, Color> _variantColors = {};
 
+  // Stop ids served by at least one metro route (route_type == 1), loaded
+  // once at startup — metro stations show their name instead of the palina
+  // code, since riders navigate the metro by station name, not by code.
+  Set<String> _metroStopIds = {};
+
   // Markers for stops belonging to selected variants
   List<Marker> _selectedStopMarkers = [];
   // Markers for stops in the current viewport when user requests them
@@ -120,6 +134,11 @@ class _MapScreenFixedState extends State<MapScreenFixed> {
   // those active on a specific chosen date.
   _VariantDateFilter _variantDateFilter = _VariantDateFilter.today;
   DateTime _variantFilterDate = DateTime.now();
+  // Extra restriction on top of "today": only variants with a trip running
+  // right now (schedule-based, not tied to the realtime feed). Only
+  // meaningful when _variantDateFilter is "today" — "now" doesn't map onto
+  // "all dates" or an arbitrary chosen date.
+  bool _onlyRunningNow = false;
   String _routeSearchQuery = '';
   // Whether the picker's search field is expanded (it starts collapsed to a
   // single magnifying-glass icon to save space).
@@ -499,6 +518,19 @@ class _MapScreenFixedState extends State<MapScreenFixed> {
             ),
           ),
 
+          // Button to locate the user and show lines passing near them
+          Positioned(
+            left: 12,
+            top: 192,
+            child: FloatingActionButton(
+              heroTag: 'nearby_lines',
+              mini: true,
+              tooltip: 'Linee vicino a te',
+              onPressed: _showNearbyLines,
+              child: const Icon(Icons.near_me),
+            ),
+          ),
+
           Positioned(
             right: 12,
             top: 12,
@@ -592,6 +624,17 @@ class _MapScreenFixedState extends State<MapScreenFixed> {
     _serviceCalendar ??= await GtfsServiceCalendar.loadFromAssets();
     if (_agencyNames.isEmpty) {
       _agencyNames = await loadGtfsAgencyNames();
+    }
+    if (_metroStopIds.isEmpty) {
+      final metroRows = await _db
+          .customSelect(
+            'SELECT DISTINCT stop_times.stop_id AS stop_id FROM stop_times '
+            'JOIN trips ON trips.id = stop_times.trip_id '
+            'JOIN routes ON routes.id = trips.route_id '
+            'WHERE routes.route_type = 1',
+          )
+          .get();
+      _metroStopIds = {for (final r in metroRows) r.read<String>('stop_id')};
     }
 
     // Build variants (service/shape combinations) for each route
@@ -699,6 +742,34 @@ class _MapScreenFixedState extends State<MapScreenFixed> {
           final label = directionNote.isNotEmpty
               ? '$baseLabel • $directionNote'
               : baseLabel;
+
+          // Earliest/latest departure across this variant's trips — lets the
+          // "in servizio ora" filter tell apart a line that's active today
+          // (per the calendar) from one that's actually running at this hour.
+          int? firstDepartureSecs;
+          int? lastDepartureSecs;
+          if (tripsList.isNotEmpty) {
+            try {
+              final tripIds = tripsList.map((t) => t.id as String).toList();
+              final placeholders = List.filled(tripIds.length, '?').join(',');
+              final row = await _db
+                  .customSelect(
+                    'SELECT MIN(departure_time) AS min_t, MAX(departure_time) AS max_t '
+                    'FROM stop_times WHERE trip_id IN ($placeholders)',
+                    variables: tripIds
+                        .map((id) => drift.Variable.withString(id))
+                        .toList(),
+                  )
+                  .getSingleOrNull();
+              final minT = row?.read<String?>('min_t');
+              final maxT = row?.read<String?>('max_t');
+              if (minT != null) firstDepartureSecs = _parseGtfsTime(minT);
+              if (maxT != null) lastDepartureSecs = _parseGtfsTime(maxT);
+            } catch (_) {
+              // Leave null — treated as "always running" rather than filtered out.
+            }
+          }
+
           final v = RouteVariant(
             key: key,
             routeId: routeId,
@@ -707,6 +778,8 @@ class _MapScreenFixedState extends State<MapScreenFixed> {
             shapeCount: shapeCount,
             label: label,
             activeToday: isServiceActive && tripsList.isNotEmpty,
+            firstDepartureSecs: firstDepartureSecs,
+            lastDepartureSecs: lastDepartureSecs,
           );
           variants.add(v);
           _variantsByKey[key] = v;
@@ -817,6 +890,21 @@ class _MapScreenFixedState extends State<MapScreenFixed> {
     return keys;
   }
 
+  // Same as _activeTodayVariantKeysForGroup, but further restricted to
+  // variants with a trip scheduled at this very moment (_variantRunningNow)
+  // — used by "Linee vicino a te" so it shows only what's actually passing
+  // now, not every pattern that happens to run at some point today.
+  Set<String> _runningNowVariantKeysForGroup(RouteGroup group) {
+    final keys = <String>{};
+    for (final r in group.routes) {
+      final routeId = r.id as String;
+      for (final v in (_routeVariants[routeId] ?? [])) {
+        if (v.activeToday && _variantRunningNow(v)) keys.add(v.key);
+      }
+    }
+    return keys;
+  }
+
   void _clearGlobalSearch() {
     _globalSearchController.clear();
     _globalSearchQuery = '';
@@ -880,6 +968,231 @@ class _MapScreenFixedState extends State<MapScreenFixed> {
     _clearGlobalSearch();
     if (keys.isEmpty) return;
     await _setVariantsSelected(keys, true);
+  }
+
+  // Radius used by "Linee vicino a te" to decide which stops count as nearby.
+  static const double _nearbyStopsRadiusMeters = 400.0;
+
+  // Locates the user, centers the map there, and shows every line whose
+  // stops fall within _nearbyStopsRadiusMeters — an "at a glance" way to
+  // answer "what passes near me" without knowing any line numbers upfront.
+  Future<void> _showNearbyLines() async {
+    if (!mounted) return;
+    final messenger = ScaffoldMessenger.of(context);
+
+    final serviceEnabled = await Geolocator.isLocationServiceEnabled();
+    if (!serviceEnabled) {
+      messenger.showSnackBar(
+        const SnackBar(
+          content: Text('Attiva la localizzazione per usare questa funzione'),
+        ),
+      );
+      return;
+    }
+
+    var permission = await Geolocator.checkPermission();
+    if (permission == LocationPermission.denied) {
+      permission = await Geolocator.requestPermission();
+    }
+    if (permission == LocationPermission.denied ||
+        permission == LocationPermission.deniedForever) {
+      messenger.showSnackBar(
+        const SnackBar(content: Text('Permesso di localizzazione negato')),
+      );
+      return;
+    }
+
+    Position position;
+    try {
+      position = await Geolocator.getCurrentPosition(
+        locationSettings: const LocationSettings(
+          accuracy: LocationAccuracy.high,
+        ),
+      );
+    } catch (e) {
+      messenger.showSnackBar(
+        SnackBar(content: Text('Impossibile ottenere la posizione: $e')),
+      );
+      return;
+    }
+    if (!mounted) return;
+
+    final userPoint = LatLng(position.latitude, position.longitude);
+    final targetZoom = math.max(_currentZoom, _stopsZoomThreshold);
+    _mapController.move(userPoint, targetZoom);
+    setState(() {
+      _currentCenter = userPoint;
+      _currentZoom = targetZoom;
+    });
+
+    // Bounding box in degrees to pre-filter via SQL before the precise
+    // great-circle check — cheap upper bound, ~111km per degree latitude.
+    final degreeMargin = _nearbyStopsRadiusMeters / 111000;
+    final stopRows = await _db
+        .customSelect(
+          'SELECT id, lat, lon FROM stops WHERE lat BETWEEN ? AND ? AND lon BETWEEN ? AND ?',
+          variables: [
+            drift.Variable.withReal(userPoint.latitude - degreeMargin),
+            drift.Variable.withReal(userPoint.latitude + degreeMargin),
+            drift.Variable.withReal(userPoint.longitude - degreeMargin),
+            drift.Variable.withReal(userPoint.longitude + degreeMargin),
+          ],
+        )
+        .get();
+
+    const distanceCalc = Distance();
+    final distByStopId = <String, double>{};
+    for (final row in stopRows) {
+      final lat = row.read<double>('lat');
+      final lon = row.read<double>('lon');
+      final d = distanceCalc(userPoint, LatLng(lat, lon));
+      if (d <= _nearbyStopsRadiusMeters) {
+        distByStopId[row.read<String>('id')] = d;
+      }
+    }
+
+    if (distByStopId.isEmpty) {
+      if (!mounted) return;
+      messenger.showSnackBar(
+        SnackBar(
+          content: Text(
+            'Nessuna fermata entro ${_nearbyStopsRadiusMeters.round()}m',
+          ),
+        ),
+      );
+      return;
+    }
+
+    final stopIds = distByStopId.keys.toList();
+    final placeholders = List.filled(stopIds.length, '?').join(',');
+    final routeRows = await _db
+        .customSelect(
+          'SELECT DISTINCT routes.short_name AS short_name, stop_times.stop_id AS stop_id '
+          'FROM stop_times '
+          'JOIN trips ON trips.id = stop_times.trip_id '
+          'JOIN routes ON routes.id = trips.route_id '
+          'WHERE stop_times.stop_id IN ($placeholders)',
+          variables: stopIds
+              .map((id) => drift.Variable.withString(id))
+              .toList(),
+        )
+        .get();
+
+    final minDistByShortName = <String, double>{};
+    for (final row in routeRows) {
+      final shortName = row.read<String>('short_name');
+      final d =
+          distByStopId[row.read<String>('stop_id')] ?? _nearbyStopsRadiusMeters;
+      final current = minDistByShortName[shortName];
+      if (current == null || d < current) minDistByShortName[shortName] = d;
+    }
+
+    // Only lines with a variant actually running right now — geographic
+    // proximity alone would also surface lines whose only nearby service is
+    // hours away.
+    final nearbyRunning =
+        <({RouteGroup group, double dist, Set<String> keys})>[];
+    for (final shortName in minDistByShortName.keys) {
+      RouteGroup? group;
+      for (final g in _routeGroups) {
+        if (g.shortName == shortName) {
+          group = g;
+          break;
+        }
+      }
+      if (group == null) continue;
+      final keys = _runningNowVariantKeysForGroup(group);
+      if (keys.isEmpty) continue;
+      nearbyRunning.add((
+        group: group,
+        dist: minDistByShortName[shortName]!,
+        keys: keys,
+      ));
+    }
+    nearbyRunning.sort((a, b) => a.dist.compareTo(b.dist));
+
+    if (!mounted) return;
+    if (nearbyRunning.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            'Nessuna linea in servizio ora entro ${_nearbyStopsRadiusMeters.round()}m',
+          ),
+        ),
+      );
+      return;
+    }
+
+    showModalBottomSheet(
+      context: context,
+      isScrollControlled: true,
+      builder: (ctx) => ConstrainedBox(
+        constraints: BoxConstraints(
+          maxHeight: MediaQuery.of(ctx).size.height * 0.85,
+        ),
+        child: Padding(
+          padding: const EdgeInsets.all(16),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      'Linee vicino a te',
+                      style: Theme.of(ctx).textTheme.titleLarge,
+                    ),
+                  ),
+                  IconButton(
+                    icon: const Icon(Icons.route),
+                    tooltip: 'Mostra tutte sulla mappa',
+                    onPressed: () async {
+                      final allKeys = <String>{
+                        for (final entry in nearbyRunning) ...entry.keys,
+                      };
+                      Navigator.of(ctx).pop();
+                      await _setVariantsSelected(allKeys, true);
+                    },
+                  ),
+                  IconButton(
+                    icon: const Icon(Icons.close),
+                    tooltip: 'Chiudi',
+                    onPressed: () => Navigator.of(ctx).pop(),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 4),
+              Flexible(
+                child: SingleChildScrollView(
+                  child: Column(
+                    children: nearbyRunning.map((entry) {
+                      final g = entry.group;
+                      return ListTile(
+                        leading: _buildRouteBadge(
+                          g.routes.isNotEmpty ? g.routes.first : null,
+                          g.shortName,
+                        ),
+                        title: Text(
+                          g.longName != null
+                              ? '${g.shortName} - ${g.longName}'
+                              : g.shortName,
+                        ),
+                        trailing: Text('${entry.dist.round()} m'),
+                        onTap: () async {
+                          Navigator.of(ctx).pop();
+                          await _setVariantsSelected(entry.keys, true);
+                        },
+                      );
+                    }).toList(),
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
   }
 
   // Pans (and zooms in if needed) to the stop (palina-code badges are always
@@ -1029,55 +1342,63 @@ class _MapScreenFixedState extends State<MapScreenFixed> {
         return StatefulBuilder(
           builder: (ctx2, setSheetState) {
             return SafeArea(
-              child: Padding(
-                padding: const EdgeInsets.all(16),
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Row(
-                      children: [
-                        Expanded(
-                          child: Text(
-                            group.longName != null
-                                ? '${group.shortName} - ${group.longName}'
-                                : group.shortName,
-                            style: Theme.of(ctx2).textTheme.titleMedium,
+              // Same 85%-of-screen cap as the stop menus, so a line with many
+              // variants scrolls internally instead of reaching the top.
+              child: ConstrainedBox(
+                constraints: BoxConstraints(
+                  maxHeight: MediaQuery.of(ctx2).size.height * 0.85,
+                ),
+                child: Padding(
+                  padding: const EdgeInsets.all(16),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        children: [
+                          Expanded(
+                            child: Text(
+                              group.longName != null
+                                  ? '${group.shortName} - ${group.longName}'
+                                  : group.shortName,
+                              style: Theme.of(ctx2).textTheme.titleMedium,
+                            ),
+                          ),
+                          IconButton(
+                            icon: const Icon(Icons.close),
+                            onPressed: () => Navigator.of(ctx2).pop(),
+                          ),
+                        ],
+                      ),
+                      Flexible(
+                        child: SingleChildScrollView(
+                          child: Column(
+                            children: agList.map((entry) {
+                              final label = entry['label'] as String;
+                              final variantKeys =
+                                  (entry['variantKeys'] as Set<String>)
+                                      .toList();
+                              final isSelected = variantKeys.any(
+                                (k) => _selectedVariantKeys.contains(k),
+                              );
+                              return CheckboxListTile(
+                                value: isSelected,
+                                onChanged: (val) async {
+                                  await _setVariantsSelected(
+                                    variantKeys,
+                                    val == true,
+                                  );
+                                  setSheetState(() {});
+                                  parentSetModalState(() {});
+                                },
+                                title: Text(label),
+                              );
+                            }).toList(),
                           ),
                         ),
-                        IconButton(
-                          icon: const Icon(Icons.close),
-                          onPressed: () => Navigator.of(ctx2).pop(),
-                        ),
-                      ],
-                    ),
-                    Flexible(
-                      child: SingleChildScrollView(
-                        child: Column(
-                          children: agList.map((entry) {
-                            final label = entry['label'] as String;
-                            final variantKeys =
-                                (entry['variantKeys'] as Set<String>).toList();
-                            final isSelected = variantKeys.any(
-                              (k) => _selectedVariantKeys.contains(k),
-                            );
-                            return CheckboxListTile(
-                              value: isSelected,
-                              onChanged: (val) async {
-                                await _setVariantsSelected(
-                                  variantKeys,
-                                  val == true,
-                                );
-                                setSheetState(() {});
-                                parentSetModalState(() {});
-                              },
-                              title: Text(label),
-                            );
-                          }).toList(),
-                        ),
                       ),
-                    ),
-                  ],
+                    ],
+                  ),
                 ),
               ),
             );
@@ -1431,6 +1752,12 @@ class _MapScreenFixedState extends State<MapScreenFixed> {
     return longName != null ? '$shortName - $longName' : shortName;
   }
 
+  // Route ids covered by the currently selected variants — the finest
+  // granularity we can reliably filter realtime vehicles by. GTT's realtime
+  // feed reports trip ids from a different id space than our bundled static
+  // schedule (confirmed: none of the live trip ids ever appear among the
+  // schedule's), so per-variant/per-trip filtering isn't achievable here —
+  // route id is the only field both sides agree on.
   Set<String> _selectedRouteIds() {
     final ids = <String>{};
     for (final key in _selectedVariantKeys) {
@@ -1442,8 +1769,9 @@ class _MapScreenFixedState extends State<MapScreenFixed> {
 
   List<Marker> _buildVehicleMarkers() {
     final selectedRouteIds = _selectedRouteIds();
-    if (selectedRouteIds.isEmpty || _realtimeSnapshot.vehicles.isEmpty)
+    if (selectedRouteIds.isEmpty || _realtimeSnapshot.vehicles.isEmpty) {
       return [];
+    }
 
     final markers = <Marker>[];
     for (final vehicle in _realtimeSnapshot.vehicles) {
@@ -1502,35 +1830,47 @@ class _MapScreenFixedState extends State<MapScreenFixed> {
                         ),
                       ],
                     ),
-                    child: Icon(
-                      _iconForRoute(route),
-                      color: Colors.white,
-                      size: 24,
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      children: [
+                        Icon(
+                          _iconForRoute(route),
+                          color: Colors.white,
+                          size: 16,
+                        ),
+                        Text(
+                          label,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(
+                            color: Colors.white,
+                            fontSize: 11,
+                            fontWeight: FontWeight.bold,
+                          ),
+                        ),
+                      ],
                     ),
                   ),
-                  // Small separate indicator for direction of travel — the
-                  // main pictogram stays upright and legible, only this
-                  // rotates, so it never looks tilted along a curvy route.
+                  // Direction wedge attached to the badge's rim — orbits
+                  // around the circle as bearing changes, so it stays
+                  // centered on the route line instead of sitting fixed in
+                  // a corner. The main pictogram stays upright regardless.
                   if (bearing != null)
-                    Positioned(
-                      top: -2,
-                      right: -2,
+                    SizedBox(
+                      width: 44,
+                      height: 44,
                       child: Transform.rotate(
                         angle: bearing * math.pi / 180,
-                        child: Container(
-                          width: 18,
-                          height: 18,
-                          decoration: const BoxDecoration(
-                            color: Colors.white,
-                            shape: BoxShape.circle,
-                            boxShadow: [
-                              BoxShadow(color: Colors.black38, blurRadius: 2),
-                            ],
-                          ),
-                          child: const Icon(
-                            Icons.navigation,
-                            size: 13,
-                            color: Colors.black87,
+                        child: Align(
+                          alignment: Alignment.topCenter,
+                          child: Transform.translate(
+                            offset: const Offset(0, -6),
+                            child: const Icon(
+                              Icons.arrow_drop_up,
+                              size: 28,
+                              color: Colors.white,
+                            ),
                           ),
                         ),
                       ),
@@ -1651,6 +1991,8 @@ class _MapScreenFixedState extends State<MapScreenFixed> {
           _buildStopMarker(
             stopId: stop.id,
             stopCode: stop.code,
+            stopName: stop.name,
+            isMetro: _metroStopIds.contains(stop.id),
             lat: stop.lat,
             lon: stop.lon,
             pinColor: Colors.red,
@@ -1669,9 +2011,20 @@ class _MapScreenFixedState extends State<MapScreenFixed> {
     }
   }
 
-  // Stop markers always show the palina code badge — this is now the
-  // standard way stops are represented on the map (falls back to a plain
-  // pin only if the stop has no code).
+  // "METRO FERMI" -> "M1 - FERMI": drops the redundant "Metro" word (the
+  // badge's red border already says that) and prefixes the line instead.
+  String _metroStationLabel(String name) {
+    final stripped = name.replaceFirst(
+      RegExp(r'^metro\s+', caseSensitive: false),
+      '',
+    );
+    return 'M1 - $stripped';
+  }
+
+  // Stop markers always show a badge — the palina code by default, or the
+  // station name for metro stops, since riders navigate the metro by name
+  // rather than by palina code (falls back to a plain pin if neither is
+  // available).
   Marker _buildStopMarker({
     required String stopId,
     required String? stopCode,
@@ -1679,11 +2032,18 @@ class _MapScreenFixedState extends State<MapScreenFixed> {
     required double lon,
     required Color pinColor,
     required VoidCallback onTap,
+    String? stopName,
+    bool isMetro = false,
   }) {
-    if (stopCode != null && stopCode.isNotEmpty) {
-      // Size the badge to the code instead of truncating it — palina codes
-      // are short, so this stays compact while still showing the whole thing.
-      final width = (stopCode.length * 7.0 + 16).clamp(28.0, 60.0);
+    final label = isMetro && stopName != null && stopName.isNotEmpty
+        ? _metroStationLabel(stopName)
+        : stopCode;
+    if (label != null && label.isNotEmpty) {
+      // Size the badge to the label instead of truncating it — palina codes
+      // are short so this stays compact, while metro station names get a
+      // wider cap with ellipsis so they don't sprawl across the map.
+      final maxWidth = isMetro ? 140.0 : 60.0;
+      final width = (label.length * 7.0 + 16).clamp(28.0, maxWidth);
       return Marker(
         width: width,
         height: 24,
@@ -1696,12 +2056,15 @@ class _MapScreenFixedState extends State<MapScreenFixed> {
             decoration: BoxDecoration(
               color: pinColor,
               borderRadius: BorderRadius.circular(10),
-              border: Border.all(color: Colors.white, width: 1.5),
+              border: Border.all(
+                color: isMetro ? Colors.red : Colors.white,
+                width: 1.5,
+              ),
             ),
             child: Text(
-              stopCode,
+              label,
               maxLines: 1,
-              overflow: TextOverflow.visible,
+              overflow: isMetro ? TextOverflow.ellipsis : TextOverflow.visible,
               style: const TextStyle(
                 color: Colors.white,
                 fontSize: 10,
@@ -1805,12 +2168,15 @@ class _MapScreenFixedState extends State<MapScreenFixed> {
       for (final row in result) {
         final id = row.read<String>('id');
         final code = row.read<String?>('code');
+        final name = row.read<String>('name');
         final lat = row.read<double>('lat');
         final lon = row.read<double>('lon');
         markers.add(
           _buildStopMarker(
             stopId: id,
             stopCode: code,
+            stopName: name,
+            isMetro: _metroStopIds.contains(id),
             lat: lat,
             lon: lon,
             pinColor: id == _highlightedSearchStopId
@@ -2231,14 +2597,41 @@ class _MapScreenFixedState extends State<MapScreenFixed> {
   // in "all" mode, RouteVariant.activeToday in "today" mode (cheap, already
   // computed), or a dynamic per-date check in "specific date" mode.
   bool _variantMatchesDateFilter(RouteVariant v) {
+    final bool matchesDate;
     switch (_variantDateFilter) {
       case _VariantDateFilter.all:
-        return true;
+        matchesDate = true;
+        break;
       case _VariantDateFilter.today:
-        return v.activeToday;
+        matchesDate = v.activeToday;
+        break;
       case _VariantDateFilter.specificDate:
-        return _isVariantActiveOn(v, _variantFilterDate);
+        matchesDate = _isVariantActiveOn(v, _variantFilterDate);
+        break;
     }
+    if (!matchesDate) return false;
+    if (_onlyRunningNow && _variantDateFilter == _VariantDateFilter.today) {
+      return _variantRunningNow(v);
+    }
+    return true;
+  }
+
+  // Whether [v] has a trip scheduled at this very moment — unlike
+  // activeToday (which only checks the service calendar), this also checks
+  // the time of day, using the variant's precomputed first/last departure.
+  // Handles after-midnight service (times >= 24:00) by also checking "now"
+  // shifted forward a day.
+  bool _variantRunningNow(RouteVariant v) {
+    if (v.firstDepartureSecs == null || v.lastDepartureSecs == null) {
+      return true;
+    }
+    final now = DateTime.now();
+    final nowSecs = now.hour * 3600 + now.minute * 60 + now.second;
+    if (nowSecs >= v.firstDepartureSecs! && nowSecs <= v.lastDepartureSecs!) {
+      return true;
+    }
+    final shifted = nowSecs + 86400;
+    return shifted >= v.firstDepartureSecs! && shifted <= v.lastDepartureSecs!;
   }
 
   // Removes any current selection that no longer matches the date filter —
@@ -2429,6 +2822,50 @@ class _MapScreenFixedState extends State<MapScreenFixed> {
                                   _onlyNightLines = !_onlyNightLines;
                                   setModalState(() {});
                                 },
+                              ),
+                              IconButton(
+                                tooltip:
+                                    _variantDateFilter ==
+                                        _VariantDateFilter.today
+                                    ? 'Solo linee in servizio ora'
+                                    : 'Disponibile solo col filtro "Attive oggi"',
+                                icon: Container(
+                                  padding: const EdgeInsets.all(4),
+                                  decoration: BoxDecoration(
+                                    shape: BoxShape.circle,
+                                    color:
+                                        _onlyRunningNow &&
+                                            _variantDateFilter ==
+                                                _VariantDateFilter.today
+                                        ? Theme.of(context).colorScheme.primary
+                                        : null,
+                                  ),
+                                  child: Icon(
+                                    Icons.access_time_filled,
+                                    color:
+                                        _onlyRunningNow &&
+                                            _variantDateFilter ==
+                                                _VariantDateFilter.today
+                                        ? Theme.of(
+                                            context,
+                                          ).colorScheme.onPrimary
+                                        : (_variantDateFilter ==
+                                                  _VariantDateFilter.today
+                                              ? null
+                                              : Theme.of(
+                                                  context,
+                                                ).disabledColor),
+                                  ),
+                                ),
+                                onPressed:
+                                    _variantDateFilter ==
+                                        _VariantDateFilter.today
+                                    ? () async {
+                                        _onlyRunningNow = !_onlyRunningNow;
+                                        await _pruneSelectionsNotMatchingDateFilter();
+                                        setModalState(() {});
+                                      }
+                                    : null,
                               ),
                               PopupMenuButton<String>(
                                 tooltip: 'Filtra per data',
@@ -2965,39 +3402,46 @@ class _MapScreenFixedState extends State<MapScreenFixed> {
     showModalBottomSheet(
       context: context,
       isScrollControlled: true,
-      builder: (ctx) => SingleChildScrollView(
-        child: Padding(
-          padding: const EdgeInsets.all(16.0),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Row(
-                crossAxisAlignment: CrossAxisAlignment.center,
-                children: [
-                  Expanded(
+      // Same 85%-of-screen cap as the other stop/line menus, so a long
+      // departures list scrolls internally instead of reaching the top.
+      builder: (ctx) => ConstrainedBox(
+        constraints: BoxConstraints(
+          maxHeight: MediaQuery.of(ctx).size.height * 0.85,
+        ),
+        child: SingleChildScrollView(
+          child: Padding(
+            padding: const EdgeInsets.all(16.0),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  crossAxisAlignment: CrossAxisAlignment.center,
+                  children: [
+                    Expanded(
+                      child: Text(
+                        stop?.name ?? 'Prossime corse',
+                        style: Theme.of(context).textTheme.titleLarge,
+                      ),
+                    ),
+                    if (stop?.code != null) ...[
+                      const SizedBox(width: 8),
+                      _buildStopCodeBadge(stop!.code!),
+                    ],
+                  ],
+                ),
+                if (_lastRealtimeFetch != null)
+                  Padding(
+                    padding: const EdgeInsets.only(top: 4.0, bottom: 8.0),
                     child: Text(
-                      stop?.name ?? 'Prossime corse',
-                      style: Theme.of(context).textTheme.titleLarge,
+                      'Realtime aggiornato alle ${_formatClock(_lastRealtimeFetch!)}',
+                      style: Theme.of(context).textTheme.bodySmall,
                     ),
                   ),
-                  if (stop?.code != null) ...[
-                    const SizedBox(width: 8),
-                    _buildStopCodeBadge(stop!.code!),
-                  ],
-                ],
-              ),
-              if (_lastRealtimeFetch != null)
-                Padding(
-                  padding: const EdgeInsets.only(top: 4.0, bottom: 8.0),
-                  child: Text(
-                    'Realtime aggiornato alle ${_formatClock(_lastRealtimeFetch!)}',
-                    style: Theme.of(context).textTheme.bodySmall,
-                  ),
-                ),
-              const SizedBox(height: 8),
-              ...widgets,
-            ],
+                const SizedBox(height: 8),
+                ...widgets,
+              ],
+            ),
           ),
         ),
       ),
