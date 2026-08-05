@@ -22,6 +22,9 @@ class GtfsImporter {
             ? row[1].toString().trim()
             : null;
         final name = row.length > 2 ? row[2].toString() : '';
+        final desc = row.length > 3 && row[3].toString().trim().isNotEmpty
+            ? row[3].toString().trim()
+            : null;
         final lat = double.parse(row[4].toString());
         final lon = double.parse(row[5].toString());
         companions.add(
@@ -31,6 +34,7 @@ class GtfsImporter {
             lat: lat,
             lon: lon,
             code: Value(code),
+            desc: Value(desc),
           ),
         );
       } catch (e) {

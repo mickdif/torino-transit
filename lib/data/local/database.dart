@@ -15,6 +15,9 @@ class Stops extends Table {
   // stop_code: the "palina" number printed on the physical stop sign, distinct
   // from the internal GTFS stop_id — this is what riders actually recognize.
   TextColumn get code => text().nullable()();
+  // stop_desc: street/landmark detail (e.g. "AUTOSTAZIONE DORA"), more
+  // specific than the short stop name.
+  TextColumn get desc => text().nullable()();
 
   @override
   Set<Column> get primaryKey => {id};
@@ -72,7 +75,7 @@ class AppDatabase extends _$AppDatabase {
 
   // Increment schemaVersion because we've added new tables/columns
   @override
-  int get schemaVersion => 6;
+  int get schemaVersion => 7;
 
   @override
   MigrationStrategy get migration => MigrationStrategy(
@@ -90,6 +93,9 @@ class AppDatabase extends _$AppDatabase {
       }
       if (from < 6) {
         await m.addColumn(stops, stops.code);
+      }
+      if (from < 7) {
+        await m.addColumn(stops, stops.desc);
       }
     },
   );

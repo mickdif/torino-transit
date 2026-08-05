@@ -31,6 +31,10 @@ class RouteVariant {
   // "always running" rather than filtered out.
   final int? firstDepartureSecs;
   final int? lastDepartureSecs;
+  // Whether the label mentions a recognizable landmark (station, metro stop,
+  // park, well-known neighborhood) — shown with a small marker in the picker
+  // so a variant's destination reads as more than just an unfamiliar name.
+  final bool isLandmark;
   RouteVariant({
     required this.key,
     required this.routeId,
@@ -41,6 +45,7 @@ class RouteVariant {
     required this.activeToday,
     this.firstDepartureSecs,
     this.lastDepartureSecs,
+    this.isLandmark = false,
   });
 }
 
@@ -703,13 +708,20 @@ class _MapScreenFixedState extends State<MapScreenFixed> {
           final baseLabel = serviceId.isEmpty
               ? rt.shortName
               : '${rt.shortName} - $serviceLabel';
-          String directionNote = '';
           int shapeCount = 1;
 
-          // Try to infer a human-friendly direction label from the trip's first/last stops
+          // Direction shown to the rider: prefer the trip headsign (short,
+          // already what's printed on the vehicle) over the start→end stop
+          // names, which can be misleading on long/curvy lines and degrade
+          // to a raw shape id when nothing else is available.
+          String directionLabel = '';
+          bool isLandmark = false;
           if (tripsList.isNotEmpty) {
             try {
               final sampleTrip = tripsList.first;
+              final headsign = (sampleTrip.headsign as String?)?.trim();
+              String? endStopName;
+              String? endStopDesc;
               final tripId = sampleTrip.id as String;
               final stopTimes =
                   await (_db.select(_db.stopTimes)
@@ -720,27 +732,33 @@ class _MapScreenFixedState extends State<MapScreenFixed> {
                         ]))
                       .get();
               if (stopTimes.isNotEmpty) {
-                final startStopId = stopTimes.first.stopId;
                 final endStopId = stopTimes.last.stopId;
-                final stopsRows = await (_db.select(
+                final endStop = await (_db.select(
                   _db.stops,
-                )..where((s) => s.id.isIn([startStopId, endStopId]))).get();
-                final stopsById = {for (final s in stopsRows) s.id: s};
-                final startName = stopsById[startStopId]?.name ?? startStopId;
-                final endName = stopsById[endStopId]?.name ?? endStopId;
-                directionNote = '$startName → $endName';
-              } else if (shapeId.isNotEmpty) {
-                directionNote = 'tracciato $shapeId';
+                )..where((s) => s.id.equals(endStopId))).getSingleOrNull();
+                endStopName = endStop?.name;
+                endStopDesc = endStop?.desc;
               }
+              directionLabel = (headsign != null && headsign.isNotEmpty)
+                  ? headsign
+                  : (endStopName ??
+                        (shapeId.isNotEmpty ? 'tracciato $shapeId' : ''));
+              isLandmark = _matchesLandmarkKeyword([
+                headsign,
+                endStopName,
+                endStopDesc,
+              ]);
             } catch (e) {
-              if (shapeId.isNotEmpty) directionNote = 'tracciato $shapeId';
+              if (shapeId.isNotEmpty) directionLabel = 'tracciato $shapeId';
             }
           } else if (shapeId.isNotEmpty) {
-            directionNote = 'tracciato $shapeId';
+            directionLabel = 'tracciato $shapeId';
           }
 
-          final label = directionNote.isNotEmpty
-              ? '$baseLabel • $directionNote'
+          final label = directionLabel.isNotEmpty
+              ? (serviceId.isEmpty
+                    ? directionLabel
+                    : '$directionLabel · $serviceLabel')
               : baseLabel;
 
           // Earliest/latest departure across this variant's trips — lets the
@@ -780,6 +798,7 @@ class _MapScreenFixedState extends State<MapScreenFixed> {
             activeToday: isServiceActive && tripsList.isNotEmpty,
             firstDepartureSecs: firstDepartureSecs,
             lastDepartureSecs: lastDepartureSecs,
+            isLandmark: isLandmark,
           );
           variants.add(v);
           _variantsByKey[key] = v;
@@ -971,7 +990,7 @@ class _MapScreenFixedState extends State<MapScreenFixed> {
   }
 
   // Radius used by "Linee vicino a te" to decide which stops count as nearby.
-  static const double _nearbyStopsRadiusMeters = 400.0;
+  static const double _nearbyStopsRadiusMeters = 200.0;
 
   // Locates the user, centers the map there, and shows every line whose
   // stops fall within _nearbyStopsRadiusMeters — an "at a glance" way to
@@ -1078,41 +1097,70 @@ class _MapScreenFixedState extends State<MapScreenFixed> {
         )
         .get();
 
-    final minDistByShortName = <String, double>{};
+    // Name and coordinates for every nearby stop — the latter so tapping a
+    // row can pan the map there, needed by the per-stop view too.
+    final stopNameRows = await _db
+        .customSelect(
+          'SELECT id, name, lat, lon FROM stops WHERE id IN ($placeholders)',
+          variables: stopIds
+              .map((id) => drift.Variable.withString(id))
+              .toList(),
+        )
+        .get();
+    final stopNameById = {
+      for (final row in stopNameRows)
+        row.read<String>('id'): row.read<String>('name'),
+    };
+    final stopLatLonById = {
+      for (final row in stopNameRows)
+        row.read<String>('id'): (
+          row.read<double>('lat'),
+          row.read<double>('lon'),
+        ),
+    };
+
+    // One entry per (line, nearby stop) pair actually running right now —
+    // geographic proximity alone would also surface lines whose only nearby
+    // service is hours away. Feeds both the per-line view (keep the closest
+    // stop per line) and the per-stop view (keep every line per stop).
+    final now = DateTime.now();
+    final groupByShortName = {for (final g in _routeGroups) g.shortName: g};
+    final seenPairs = <String>{};
+    final entries =
+        <
+          ({
+            RouteGroup group,
+            String stopId,
+            String stopName,
+            double dist,
+            Set<String> keys,
+            int? nextMinutes,
+            String? headsign,
+          })
+        >[];
     for (final row in routeRows) {
       final shortName = row.read<String>('short_name');
-      final d =
-          distByStopId[row.read<String>('stop_id')] ?? _nearbyStopsRadiusMeters;
-      final current = minDistByShortName[shortName];
-      if (current == null || d < current) minDistByShortName[shortName] = d;
-    }
-
-    // Only lines with a variant actually running right now — geographic
-    // proximity alone would also surface lines whose only nearby service is
-    // hours away.
-    final nearbyRunning =
-        <({RouteGroup group, double dist, Set<String> keys})>[];
-    for (final shortName in minDistByShortName.keys) {
-      RouteGroup? group;
-      for (final g in _routeGroups) {
-        if (g.shortName == shortName) {
-          group = g;
-          break;
-        }
-      }
+      final stopId = row.read<String>('stop_id');
+      final pairKey = '$shortName|$stopId';
+      if (!seenPairs.add(pairKey)) continue;
+      final group = groupByShortName[shortName];
       if (group == null) continue;
       final keys = _runningNowVariantKeysForGroup(group);
       if (keys.isEmpty) continue;
-      nearbyRunning.add((
+      final next = await _minutesUntilNextAtStop(keys, stopId, now);
+      entries.add((
         group: group,
-        dist: minDistByShortName[shortName]!,
+        stopId: stopId,
+        stopName: stopNameById[stopId] ?? '',
+        dist: distByStopId[stopId] ?? _nearbyStopsRadiusMeters,
         keys: keys,
+        nextMinutes: next?.minutes,
+        headsign: next?.headsign,
       ));
     }
-    nearbyRunning.sort((a, b) => a.dist.compareTo(b.dist));
 
     if (!mounted) return;
-    if (nearbyRunning.isEmpty) {
+    if (entries.isEmpty) {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: Text(
@@ -1123,75 +1171,342 @@ class _MapScreenFixedState extends State<MapScreenFixed> {
       return;
     }
 
+    // Per-line view: one row per line, keeping its closest nearby stop.
+    final byLine =
+        <
+          String,
+          ({
+            RouteGroup group,
+            String stopId,
+            String stopName,
+            double dist,
+            Set<String> keys,
+            int? nextMinutes,
+            String? headsign,
+          })
+        >{};
+    for (final e in entries) {
+      final current = byLine[e.group.shortName];
+      if (current == null || e.dist < current.dist) {
+        byLine[e.group.shortName] = e;
+      }
+    }
+    final lineRows = byLine.values.toList()
+      ..sort((a, b) => a.dist.compareTo(b.dist));
+
+    // Per-stop view: every line grouped under its stop, stops sorted by
+    // distance, lines within a stop sorted by next departure.
+    final stopIdsOrdered = entries.map((e) => e.stopId).toSet().toList()
+      ..sort((a, b) => (distByStopId[a] ?? 0).compareTo(distByStopId[b] ?? 0));
+    final byStop =
+        <
+          String,
+          List<
+            ({
+              RouteGroup group,
+              String stopId,
+              String stopName,
+              double dist,
+              Set<String> keys,
+              int? nextMinutes,
+              String? headsign,
+            })
+          >
+        >{};
+    for (final e in entries) {
+      byStop.putIfAbsent(e.stopId, () => []).add(e);
+    }
+    for (final list in byStop.values) {
+      list.sort((a, b) {
+        final an = a.nextMinutes;
+        final bn = b.nextMinutes;
+        if (an == null && bn == null) return 0;
+        if (an == null) return 1;
+        if (bn == null) return -1;
+        return an.compareTo(bn);
+      });
+    }
+
+    if (!mounted) return;
     showModalBottomSheet(
       context: context,
       isScrollControlled: true,
-      builder: (ctx) => ConstrainedBox(
-        constraints: BoxConstraints(
-          maxHeight: MediaQuery.of(ctx).size.height * 0.85,
-        ),
-        child: Padding(
-          padding: const EdgeInsets.all(16),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Row(
-                children: [
-                  Expanded(
-                    child: Text(
-                      'Linee vicino a te',
-                      style: Theme.of(ctx).textTheme.titleLarge,
+      builder: (ctx) {
+        var byStopView = false;
+        return StatefulBuilder(
+          builder: (ctx2, setModalState) {
+            Widget buildLineTile(
+              ({
+                RouteGroup group,
+                String stopId,
+                String stopName,
+                double dist,
+                Set<String> keys,
+                int? nextMinutes,
+                String? headsign,
+              })
+              entry, {
+              bool showStopName = true,
+            }) {
+              final g = entry.group;
+              final etaLabel = entry.nextMinutes == null
+                  ? 'nessuna corsa in programma'
+                  : entry.nextMinutes! <= 0
+                  ? 'in arrivo'
+                  : 'tra ${entry.nextMinutes}min';
+              // Compact single-line summary, e.g. "13 per Rivoli tra 10min" —
+              // saves the two-line title/subtitle split for a list that can
+              // get long once several lines pass nearby.
+              final mainLine =
+                  entry.headsign != null && entry.headsign!.isNotEmpty
+                  ? '${g.shortName} per ${entry.headsign} $etaLabel'
+                  : '${g.shortName} $etaLabel';
+              const compactIconConstraints = BoxConstraints(
+                minWidth: 32,
+                minHeight: 32,
+              );
+              final stopLatLon = stopLatLonById[entry.stopId];
+              return ListTile(
+                dense: true,
+                visualDensity: VisualDensity.compact,
+                contentPadding: const EdgeInsets.only(left: 8),
+                minLeadingWidth: 0,
+                leading: _buildRouteBadge(
+                  g.routes.isNotEmpty ? g.routes.first : null,
+                  g.shortName,
+                  size: 30,
+                  fontSize: 11,
+                ),
+                title: Text(
+                  mainLine,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
+                subtitle: showStopName
+                    ? Text(
+                        '${entry.stopName} · ${entry.dist.round()}m',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: Theme.of(ctx2).textTheme.bodySmall,
+                      )
+                    : null,
+                trailing: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    IconButton(
+                      icon: const Icon(Icons.location_on_outlined),
+                      iconSize: 20,
+                      visualDensity: VisualDensity.compact,
+                      padding: EdgeInsets.zero,
+                      constraints: compactIconConstraints,
+                      tooltip: 'Vedi fermata',
+                      onPressed: stopLatLon == null
+                          ? null
+                          : () {
+                              Navigator.of(ctx2).pop();
+                              _goToStopAndHighlight(
+                                entry.stopId,
+                                stopLatLon.$1,
+                                stopLatLon.$2,
+                              );
+                            },
                     ),
-                  ),
-                  IconButton(
-                    icon: const Icon(Icons.route),
-                    tooltip: 'Mostra tutte sulla mappa',
-                    onPressed: () async {
-                      final allKeys = <String>{
-                        for (final entry in nearbyRunning) ...entry.keys,
-                      };
-                      Navigator.of(ctx).pop();
-                      await _setVariantsSelected(allKeys, true);
-                    },
-                  ),
-                  IconButton(
-                    icon: const Icon(Icons.close),
-                    tooltip: 'Chiudi',
-                    onPressed: () => Navigator.of(ctx).pop(),
-                  ),
-                ],
+                    IconButton(
+                      icon: const Icon(Icons.route),
+                      iconSize: 20,
+                      visualDensity: VisualDensity.compact,
+                      padding: EdgeInsets.zero,
+                      constraints: compactIconConstraints,
+                      tooltip: 'Vedi linea intera',
+                      onPressed: () async {
+                        Navigator.of(ctx2).pop();
+                        await _selectLineFromSearch(g);
+                      },
+                    ),
+                  ],
+                ),
+                onTap: () async {
+                  Navigator.of(ctx2).pop();
+                  await _setVariantsSelected(entry.keys, true);
+                },
+              );
+            }
+
+            return ConstrainedBox(
+              constraints: BoxConstraints(
+                maxHeight: MediaQuery.of(ctx2).size.height * 0.85,
               ),
-              const SizedBox(height: 4),
-              Flexible(
-                child: SingleChildScrollView(
-                  child: Column(
-                    children: nearbyRunning.map((entry) {
-                      final g = entry.group;
-                      return ListTile(
-                        leading: _buildRouteBadge(
-                          g.routes.isNotEmpty ? g.routes.first : null,
-                          g.shortName,
+              child: Padding(
+                padding: const EdgeInsets.all(16),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        Expanded(
+                          child: Text(
+                            'Linee vicino a te',
+                            style: Theme.of(ctx2).textTheme.titleLarge,
+                          ),
                         ),
-                        title: Text(
-                          g.longName != null
-                              ? '${g.shortName} - ${g.longName}'
-                              : g.shortName,
+                        IconButton(
+                          icon: const Icon(Icons.route),
+                          tooltip: 'Mostra tutte sulla mappa',
+                          onPressed: () async {
+                            final allKeys = <String>{
+                              for (final entry in lineRows) ...entry.keys,
+                            };
+                            Navigator.of(ctx2).pop();
+                            await _setVariantsSelected(allKeys, true);
+                          },
                         ),
-                        trailing: Text('${entry.dist.round()} m'),
-                        onTap: () async {
-                          Navigator.of(ctx).pop();
-                          await _setVariantsSelected(entry.keys, true);
+                        IconButton(
+                          icon: const Icon(Icons.close),
+                          tooltip: 'Chiudi',
+                          onPressed: () => Navigator.of(ctx2).pop(),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 4),
+                    // Toggle between "per linea" (one row per line) and "per
+                    // fermata" (each nearby stop with the lines that serve it).
+                    Align(
+                      alignment: Alignment.centerLeft,
+                      child: SegmentedButton<bool>(
+                        style: SegmentedButton.styleFrom(
+                          visualDensity: VisualDensity.compact,
+                          padding: const EdgeInsets.symmetric(horizontal: 10),
+                        ),
+                        segments: const [
+                          ButtonSegment(
+                            value: false,
+                            label: Text('Per linea'),
+                            icon: Icon(Icons.route, size: 16),
+                          ),
+                          ButtonSegment(
+                            value: true,
+                            label: Text('Per fermata'),
+                            icon: Icon(Icons.location_on, size: 16),
+                          ),
+                        ],
+                        selected: {byStopView},
+                        onSelectionChanged: (selected) {
+                          setModalState(() => byStopView = selected.first);
                         },
-                      );
-                    }).toList(),
-                  ),
+                      ),
+                    ),
+                    const SizedBox(height: 4),
+                    Flexible(
+                      child: SingleChildScrollView(
+                        child: byStopView
+                            ? Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: stopIdsOrdered
+                                    .expand(
+                                      (stopId) => [
+                                        Padding(
+                                          padding: const EdgeInsets.fromLTRB(
+                                            8,
+                                            8,
+                                            8,
+                                            0,
+                                          ),
+                                          child: Text(
+                                            '${stopNameById[stopId] ?? stopId} · '
+                                            '${(distByStopId[stopId] ?? 0).round()}m',
+                                            style: Theme.of(ctx2)
+                                                .textTheme
+                                                .titleSmall
+                                                ?.copyWith(
+                                                  fontWeight: FontWeight.bold,
+                                                ),
+                                          ),
+                                        ),
+                                        ...byStop[stopId]!.map(
+                                          (e) => buildLineTile(
+                                            e,
+                                            showStopName: false,
+                                          ),
+                                        ),
+                                        const Divider(height: 8),
+                                      ],
+                                    )
+                                    .toList(),
+                              )
+                            : Column(
+                                children: lineRows
+                                    .map((e) => buildLineTile(e))
+                                    .toList(),
+                              ),
+                      ),
+                    ),
+                  ],
                 ),
               ),
-            ],
-          ),
-        ),
-      ),
+            );
+          },
+        );
+      },
+    );
+  }
+
+  // Minutes until the next scheduled departure of any of [variantKeys]'s
+  // trips at [stopId], or null if none remain for the rest of the service
+  // day. Schedule-based only (no realtime ETA) — used by "Linee vicino a
+  // te", where the realtime feed's trip ids can't be matched anyway.
+  Future<({int minutes, String? headsign})?> _minutesUntilNextAtStop(
+    Set<String> variantKeys,
+    String stopId,
+    DateTime now,
+  ) async {
+    final tripIds = <String>{};
+    for (final key in variantKeys) {
+      final v = _variantsByKey[key];
+      if (v == null) continue;
+      final trips =
+          await (_db.select(_db.trips)..where((t) {
+                drift.Expression<bool> expr = t.routeId.equals(v.routeId);
+                if (v.serviceId != null && v.serviceId!.isNotEmpty) {
+                  expr = expr & t.serviceId.equals(v.serviceId!);
+                }
+                if (v.shapeId != null && v.shapeId!.isNotEmpty) {
+                  expr = expr & t.shapeId.equals(v.shapeId!);
+                }
+                return expr;
+              }))
+              .get();
+      tripIds.addAll(trips.map((t) => t.id));
+    }
+    if (tripIds.isEmpty) return null;
+
+    final nowSecs = now.hour * 3600 + now.minute * 60 + now.second;
+    final nowStr =
+        '${now.hour.toString().padLeft(2, '0')}:'
+        '${now.minute.toString().padLeft(2, '0')}:'
+        '${now.second.toString().padLeft(2, '0')}';
+    final placeholders = List.filled(tripIds.length, '?').join(',');
+    final row = await _db
+        .customSelect(
+          'SELECT stop_times.departure_time AS dep_t, trips.headsign AS headsign '
+          'FROM stop_times JOIN trips ON trips.id = stop_times.trip_id '
+          'WHERE stop_times.stop_id = ? AND stop_times.trip_id IN ($placeholders) '
+          'AND stop_times.departure_time >= ? '
+          'ORDER BY stop_times.departure_time ASC LIMIT 1',
+          variables: [
+            drift.Variable.withString(stopId),
+            ...tripIds.map((id) => drift.Variable.withString(id)),
+            drift.Variable.withString(nowStr),
+          ],
+        )
+        .getSingleOrNull();
+    final nextT = row?.read<String?>('dep_t');
+    if (nextT == null) return null;
+    final diffSecs = _parseGtfsTime(nextT) - nowSecs;
+    if (diffSecs < 0) return null;
+    return (
+      minutes: (diffSecs / 60).round(),
+      headsign: row?.read<String?>('headsign'),
     );
   }
 
@@ -1203,18 +1518,30 @@ class _MapScreenFixedState extends State<MapScreenFixed> {
     final id = stopRow.read<String>('id');
     final lat = stopRow.read<double>('lat');
     final lon = stopRow.read<double>('lon');
+    _clearGlobalSearch();
+    await _goToStopAndHighlight(id, lat, lon);
+  }
+
+  // Pans (and zooms in if needed) to a stop, highlights it in red (its
+  // palina-code badge is always shown, so this is what stands out), then
+  // opens its departures menu. Shared by search-stop selection and any
+  // other "take me to this stop" action (e.g. "Linee vicino a te").
+  Future<void> _goToStopAndHighlight(
+    String stopId,
+    double lat,
+    double lon,
+  ) async {
     final point = LatLng(lat, lon);
     final targetZoom = math.max(_currentZoom, _stopsZoomThreshold + 1);
     _mapController.move(point, targetZoom);
-    _highlightedSearchStopId = id;
+    _highlightedSearchStopId = stopId;
     _showViewportStops = true;
     setState(() {
       _currentCenter = point;
       _currentZoom = targetZoom;
     });
-    _clearGlobalSearch();
     await _loadStopsInViewport();
-    await _showStopOverview(id);
+    await _showStopOverview(stopId);
   }
 
   // Aggregates a line group's variants across every route that shares its
@@ -1239,6 +1566,7 @@ class _MapScreenFixedState extends State<MapScreenFixed> {
             'variantKeys': <String>{},
             'shapeId': v.shapeId,
             'serviceId': v.serviceId,
+            'isLandmark': v.isLandmark,
           },
         );
         (entry['routeIds'] as Set<String>).add(routeId);
@@ -1375,6 +1703,8 @@ class _MapScreenFixedState extends State<MapScreenFixed> {
                           child: Column(
                             children: agList.map((entry) {
                               final label = entry['label'] as String;
+                              final isLandmark =
+                                  entry['isLandmark'] as bool? ?? false;
                               final variantKeys =
                                   (entry['variantKeys'] as Set<String>)
                                       .toList();
@@ -1391,7 +1721,20 @@ class _MapScreenFixedState extends State<MapScreenFixed> {
                                   setSheetState(() {});
                                   parentSetModalState(() {});
                                 },
-                                title: Text(label),
+                                title: isLandmark
+                                    ? Row(
+                                        mainAxisSize: MainAxisSize.min,
+                                        children: [
+                                          Flexible(child: Text(label)),
+                                          const SizedBox(width: 4),
+                                          const Icon(
+                                            Icons.place,
+                                            size: 16,
+                                            color: Colors.grey,
+                                          ),
+                                        ],
+                                      )
+                                    : Text(label),
                               );
                             }).toList(),
                           ),
@@ -2568,6 +2911,36 @@ class _MapScreenFixedState extends State<MapScreenFixed> {
         low.contains('lavor'))
       return 'feriale';
     return serviceId!;
+  }
+
+  // Recognizable landmarks worth flagging in a variant's direction label —
+  // stations/hubs, metro stops, well-known neighborhoods/squares, and parks
+  // in general — so "→ Lingotto" reads as more than an arbitrary place name
+  // even to someone who doesn't already know Turin's stop names.
+  static const List<String> _landmarkKeywords = [
+    'STAZIONE',
+    'AUTOSTAZIONE',
+    'METRO',
+    'LINGOTTO',
+    'PARELLA',
+    'PARRELLA',
+    'POZZO STRADA',
+    'PIAZZA VITTORIO',
+    'SAN PAOLO',
+    'CROCETTA',
+    'SUPERGA',
+    'SASSI',
+    'SAN SALVARIO',
+    'PARCO',
+  ];
+
+  bool _matchesLandmarkKeyword(List<String?> texts) {
+    final combined = texts
+        .where((t) => t != null && t.isNotEmpty)
+        .join(' ')
+        .toUpperCase();
+    if (combined.isEmpty) return false;
+    return _landmarkKeywords.any((kw) => combined.contains(kw));
   }
 
   // Prefer the trip's headsign (destination shown on the vehicle, e.g. "MARONCELLI")
