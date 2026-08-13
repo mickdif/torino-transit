@@ -97,6 +97,11 @@ class _MapScreenFixedState extends State<MapScreenFixed> {
 
   // Variants: routeId -> list of variants (service/shape combinations)
   final Map<String, List<RouteVariant>> _routeVariants = {};
+  // trip_id -> its first stop's departure_time (GTFS "start_time"), cached
+  // since it never changes for a given trip. Used to match realtime
+  // vehicles/trip updates by route+start_time when trip_id doesn't line up
+  // between the realtime feed and the bundled static schedule.
+  final Map<String, String?> _tripStartTimeCache = {};
   // Lookup variantKey -> RouteVariant
   final Map<String, RouteVariant> _variantsByKey = {};
   // Selected variants (keys)
@@ -114,6 +119,14 @@ class _MapScreenFixedState extends State<MapScreenFixed> {
   // code, since riders navigate the metro by station name, not by code.
   Set<String> _metroStopIds = {};
 
+  // Left-side controls panel: collapsed to bare icons by default (the
+  // decluttered state), expands to icon+label FABs on demand so a new user
+  // can tell what each one does without having to guess or long-press.
+  bool _leftMenuExpanded = false;
+  // Independent of the left menu itself — lets the zoom +/-/reset stack be
+  // hidden entirely for someone who just pinch-zooms and finds it clutter.
+  bool _showZoomButtons = true;
+
   // Markers for stops belonging to selected variants
   List<Marker> _selectedStopMarkers = [];
   // Markers for stops in the current viewport when user requests them
@@ -121,6 +134,10 @@ class _MapScreenFixedState extends State<MapScreenFixed> {
   bool _showViewportStops = false;
   // Zoom threshold above which stop markers are shown
   final double _stopsZoomThreshold = 15.0;
+  // Whether non-metro stop badges show the stop's name instead of its
+  // palina code (metro stations always show their name regardless — riders
+  // navigate the metro by name, not by code).
+  bool _showStopNames = false;
 
   // Whether real-time vehicle positions are drawn on the map.
   bool _showLiveVehicles = true;
@@ -199,6 +216,14 @@ class _MapScreenFixedState extends State<MapScreenFixed> {
   Widget build(BuildContext context) {
     return Scaffold(
       appBar: AppBar(
+        leading: IconButton(
+          icon: Icon(_leftMenuExpanded ? Icons.close : Icons.menu),
+          tooltip: _leftMenuExpanded
+              ? 'Comprimi i pulsanti'
+              : 'Mostra la descrizione dei pulsanti e altre impostazioni',
+          onPressed: () =>
+              setState(() => _leftMenuExpanded = !_leftMenuExpanded),
+        ),
         title: TextField(
           controller: _globalSearchController,
           focusNode: _globalSearchFocusNode,
@@ -433,34 +458,40 @@ class _MapScreenFixedState extends State<MapScreenFixed> {
             ],
           ),
 
+          // "My location" (really: recenter on Torino) stays visible
+          // regardless of the zoom-buttons setting — it's a distinct action
+          // (recenter), not a zoom control, so hiding it together with +/-
+          // would be surprising.
           Positioned(
             right: 12,
             bottom: 12,
             child: Column(
               mainAxisSize: MainAxisSize.min,
               children: [
-                FloatingActionButton(
-                  heroTag: 'zoom_in',
-                  mini: true,
-                  onPressed: () {
-                    final newZoom = (_currentZoom + 1).clamp(0.0, 19.0);
-                    _mapController.move(_currentCenter, newZoom);
-                    setState(() => _currentZoom = newZoom);
-                  },
-                  child: const Icon(Icons.add),
-                ),
-                const SizedBox(height: 8),
-                FloatingActionButton(
-                  heroTag: 'zoom_out',
-                  mini: true,
-                  onPressed: () {
-                    final newZoom = (_currentZoom - 1).clamp(0.0, 19.0);
-                    _mapController.move(_currentCenter, newZoom);
-                    setState(() => _currentZoom = newZoom);
-                  },
-                  child: const Icon(Icons.remove),
-                ),
-                const SizedBox(height: 8),
+                if (_showZoomButtons) ...[
+                  FloatingActionButton(
+                    heroTag: 'zoom_in',
+                    mini: true,
+                    onPressed: () {
+                      final newZoom = (_currentZoom + 1).clamp(0.0, 19.0);
+                      _mapController.move(_currentCenter, newZoom);
+                      setState(() => _currentZoom = newZoom);
+                    },
+                    child: const Icon(Icons.add),
+                  ),
+                  const SizedBox(height: 8),
+                  FloatingActionButton(
+                    heroTag: 'zoom_out',
+                    mini: true,
+                    onPressed: () {
+                      final newZoom = (_currentZoom - 1).clamp(0.0, 19.0);
+                      _mapController.move(_currentCenter, newZoom);
+                      setState(() => _currentZoom = newZoom);
+                    },
+                    child: const Icon(Icons.remove),
+                  ),
+                  const SizedBox(height: 8),
+                ],
                 FloatingActionButton(
                   heroTag: 'zoom_reset',
                   mini: true,
@@ -478,73 +509,104 @@ class _MapScreenFixedState extends State<MapScreenFixed> {
             ),
           ),
 
-          // Route selector button (top-left)
+          // Left-side controls panel — same position whether collapsed or
+          // expanded (toggled from the hamburger left of the search bar);
+          // expanding just adds a label to each button so what it does is
+          // clear without guessing, plus a settings section below for
+          // things that aren't everyday quick actions (db info, the zoom
+          // toggle, room for more later).
           Positioned(
             left: 12,
             top: 12,
-            child: FloatingActionButton(
-              heroTag: 'routes_menu',
-              mini: true,
-              onPressed: _openRouteSelector,
-              child: const Icon(Icons.directions_bus),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                _leftMenuButton(
+                  heroTag: 'routes_menu',
+                  icon: Icons.directions_bus,
+                  label: 'Linee',
+                  onPressed: _openRouteSelector,
+                ),
+                const SizedBox(height: 8),
+                _leftMenuButton(
+                  heroTag: 'viewport_stops',
+                  icon: Icons.place,
+                  label: 'Fermate in vista',
+                  active: _showViewportStops,
+                  onPressed: _toggleViewportStops,
+                ),
+                const SizedBox(height: 8),
+                _leftMenuButton(
+                  heroTag: 'nearby_lines',
+                  icon: Icons.near_me,
+                  label: 'Linee vicino a te',
+                  onPressed: _showNearbyLines,
+                ),
+                if (_leftMenuExpanded) ...[
+                  const SizedBox(height: 16),
+                  Padding(
+                    padding: const EdgeInsets.only(left: 4),
+                    child: Text(
+                      'Impostazioni',
+                      style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                        color: Theme.of(context).colorScheme.onSurfaceVariant,
+                        fontWeight: FontWeight.bold,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  _leftMenuButton(
+                    heroTag: 'zoom_toggle',
+                    icon: Icons.zoom_in,
+                    label: 'Pulsanti zoom',
+                    active: _showZoomButtons,
+                    onPressed: () => setState(() {
+                      _showZoomButtons = !_showZoomButtons;
+                    }),
+                  ),
+                  const SizedBox(height: 8),
+                  _leftMenuButton(
+                    heroTag: 'debug_db',
+                    icon: Icons.info_outline,
+                    label: 'Info database',
+                    onPressed: _debugDbStats,
+                  ),
+                ],
+              ],
             ),
           ),
 
-          // Button to toggle showing all stops in current viewport (requires zoom)
-          Positioned(
-            left: 12,
-            top: 72,
-            child: FloatingActionButton(
-              heroTag: 'viewport_stops',
-              mini: true,
-              onPressed: _toggleViewportStops,
-              child: const Icon(Icons.place),
+          // Palina code vs stop name toggle — only worth showing when stop
+          // badges are actually on screen, otherwise it's a control for
+          // nothing visible.
+          if ((_viewportStopMarkers.isNotEmpty ||
+                  _selectedStopMarkers.isNotEmpty) &&
+              _currentZoom >= _stopsZoomThreshold)
+            Positioned(
+              right: 12,
+              top: 12,
+              child: FloatingActionButton(
+                heroTag: 'stop_label_toggle',
+                mini: true,
+                tooltip: _showStopNames
+                    ? 'Mostra il codice palina'
+                    : 'Mostra il nome della fermata',
+                // Rebuild the marker lists right away — they're built once
+                // and cached, so a plain setState alone wouldn't relabel
+                // them until something else (a pan/zoom) reloaded them.
+                onPressed: () async {
+                  setState(() {
+                    _showStopNames = !_showStopNames;
+                  });
+                  if (_showViewportStops) await _loadStopsInViewport();
+                  if (_selectedVariantKeys.isNotEmpty) {
+                    await _loadStopsForSelectedVariants();
+                  }
+                },
+                child: Icon(_showStopNames ? Icons.abc : Icons.numbers),
+              ),
             ),
-          ),
-
-          // Button to toggle showing live vehicle positions on the map
-          Positioned(
-            left: 12,
-            top: 132,
-            child: FloatingActionButton(
-              heroTag: 'live_vehicles',
-              mini: true,
-              backgroundColor: _showLiveVehicles
-                  ? Theme.of(context).colorScheme.primary
-                  : null,
-              foregroundColor: _showLiveVehicles
-                  ? Theme.of(context).colorScheme.onPrimary
-                  : null,
-              onPressed: () => setState(() {
-                _showLiveVehicles = !_showLiveVehicles;
-              }),
-              child: const Icon(Icons.sensors),
-            ),
-          ),
-
-          // Button to locate the user and show lines passing near them
-          Positioned(
-            left: 12,
-            top: 192,
-            child: FloatingActionButton(
-              heroTag: 'nearby_lines',
-              mini: true,
-              tooltip: 'Linee vicino a te',
-              onPressed: _showNearbyLines,
-              child: const Icon(Icons.near_me),
-            ),
-          ),
-
-          Positioned(
-            right: 12,
-            top: 12,
-            child: FloatingActionButton(
-              heroTag: 'debug_db',
-              mini: true,
-              onPressed: _debugDbStats,
-              child: const Icon(Icons.info_outline),
-            ),
-          ),
 
           // Live suggestions for the top search bar — lines and stops
           // matching the query, shown as soon as there's text to match.
@@ -601,7 +663,9 @@ class _MapScreenFixedState extends State<MapScreenFixed> {
                             final code = row.read<String?>('code');
                             return ListTile(
                               leading: const Icon(Icons.location_on),
-                              title: Text(row.read<String>('name')),
+                              title: Text(
+                                _cleanStopName(row.read<String>('name')),
+                              ),
                               subtitle: code != null
                                   ? Text('Fermata $code')
                                   : null,
@@ -1108,7 +1172,7 @@ class _MapScreenFixedState extends State<MapScreenFixed> {
         .get();
     final stopNameById = {
       for (final row in stopNameRows)
-        row.read<String>('id'): row.read<String>('name'),
+        row.read<String>('id'): _cleanStopName(row.read<String>('name')),
     };
     final stopLatLonById = {
       for (final row in stopNameRows)
@@ -2276,26 +2340,6 @@ class _MapScreenFixedState extends State<MapScreenFixed> {
     );
   }
 
-  // Small pill badge for a stop's palina code, matching how it's rendered as
-  // an on-map marker (blueAccent pill, white bold text) for visual continuity.
-  Widget _buildStopCodeBadge(String code) {
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-      decoration: BoxDecoration(
-        color: Colors.blueAccent,
-        borderRadius: BorderRadius.circular(12),
-      ),
-      child: Text(
-        code,
-        style: const TextStyle(
-          color: Colors.white,
-          fontWeight: FontWeight.bold,
-          fontSize: 12,
-        ),
-      ),
-    );
-  }
-
   // Countdown pill for "Linee vicino a te" — "10' · 22'" (next and the one
   // after), or just "10'" when there's no second one. Kept in its own fixed
   // element rather than appended to the row's text so it's never the part
@@ -2327,6 +2371,20 @@ class _MapScreenFixedState extends State<MapScreenFixed> {
         ),
       ),
     );
+  }
+
+  // Countdown phrase for the stop menu's line header — "tra 5min e 18min",
+  // "tra 5min - ultima corsa" (no further departures today after this one),
+  // "tra 5min" (the second one's over 99min out, not actionable), or empty
+  // when even the next one is more than 99min away — not useful at a glance,
+  // so we'd rather show nothing than a number nobody can act on.
+  String _stopMenuEtaPhrase(int? minutes, int? minutes2) {
+    if (minutes == null) return 'nessuna corsa in programma';
+    if (minutes > 99) return '';
+    final first = minutes <= 0 ? 'in arrivo' : 'tra ${minutes} min';
+    if (minutes2 == null) return '$first - ultima corsa';
+    if (minutes2 > 99) return first;
+    return '$first e ${minutes2} min';
   }
 
   // Route ids covered by the currently selected variants — the finest
@@ -2578,10 +2636,9 @@ class _MapScreenFixedState extends State<MapScreenFixed> {
             pinColor: stop.id == _highlightedSearchStopId
                 ? Colors.red
                 : Colors.blueAccent,
-            onTap: () => _showStopOverview(
-              stop.id,
-              variantKeys: Set<String>.from(_selectedVariantKeys),
-            ),
+            // Same stop menu everywhere, unfiltered — every line serving
+            // this stop, not just the one that got you here.
+            onTap: () => _showStopOverview(stop.id),
           ),
         );
       }
@@ -2591,6 +2648,17 @@ class _MapScreenFixedState extends State<MapScreenFixed> {
     } catch (e) {
       debugPrint('Failed loading stops for selected variants: $e');
     }
+  }
+
+  // "Fermata 2176 - GIULIO" -> "GIULIO": the GTFS stop_name always repeats
+  // "Fermata <code> - " ahead of the actual place name — boilerplate once
+  // the code is shown separately (or not shown at all, in name mode).
+  String _cleanStopName(String raw) {
+    final stripped = raw.replaceFirst(
+      RegExp(r'^Fermata\s+\S+\s*-\s*', caseSensitive: false),
+      '',
+    );
+    return stripped.isNotEmpty ? stripped : raw;
   }
 
   // "METRO FERMI" -> "M1 - FERMI": drops the redundant "Metro" word (the
@@ -2617,14 +2685,21 @@ class _MapScreenFixedState extends State<MapScreenFixed> {
     String? stopName,
     bool isMetro = false,
   }) {
-    final label = isMetro && stopName != null && stopName.isNotEmpty
-        ? _metroStationLabel(stopName)
+    final cleanedName = stopName != null && stopName.isNotEmpty
+        ? _cleanStopName(stopName)
+        : stopName;
+    final showingName =
+        cleanedName != null &&
+        cleanedName.isNotEmpty &&
+        (isMetro || _showStopNames);
+    final label = showingName
+        ? (isMetro ? _metroStationLabel(cleanedName) : cleanedName)
         : stopCode;
     if (label != null && label.isNotEmpty) {
       // Size the badge to the label instead of truncating it — palina codes
-      // are short so this stays compact, while metro station names get a
+      // are short so this stays compact, while stop/station names get a
       // wider cap with ellipsis so they don't sprawl across the map.
-      final maxWidth = isMetro ? 140.0 : 60.0;
+      final maxWidth = showingName ? 140.0 : 60.0;
       final width = (label.length * 7.0 + 16).clamp(28.0, maxWidth);
       return Marker(
         width: width,
@@ -2646,7 +2721,9 @@ class _MapScreenFixedState extends State<MapScreenFixed> {
             child: Text(
               label,
               maxLines: 1,
-              overflow: isMetro ? TextOverflow.ellipsis : TextOverflow.visible,
+              overflow: showingName
+                  ? TextOverflow.ellipsis
+                  : TextOverflow.visible,
               style: const TextStyle(
                 color: Colors.white,
                 fontSize: 10,
@@ -2665,6 +2742,43 @@ class _MapScreenFixedState extends State<MapScreenFixed> {
         onTap: onTap,
         child: Icon(Icons.location_on, color: pinColor, size: 28),
       ),
+    );
+  }
+
+  // One button in the left controls panel — a bare icon FAB when collapsed
+  // (today's decluttered default), or an icon+label extended FAB when the
+  // panel is expanded, so a new user can tell what it does without guessing.
+  Widget _leftMenuButton({
+    required String heroTag,
+    required IconData icon,
+    required String label,
+    required VoidCallback onPressed,
+    bool active = false,
+  }) {
+    final scheme = Theme.of(context).colorScheme;
+    final bg = active ? scheme.primary : null;
+    final fg = active ? scheme.onPrimary : null;
+    return AnimatedSize(
+      duration: const Duration(milliseconds: 200),
+      alignment: Alignment.centerLeft,
+      child: _leftMenuExpanded
+          ? FloatingActionButton.extended(
+              heroTag: heroTag,
+              backgroundColor: bg,
+              foregroundColor: fg,
+              onPressed: onPressed,
+              icon: Icon(icon),
+              label: Text(label),
+            )
+          : FloatingActionButton(
+              heroTag: heroTag,
+              mini: true,
+              tooltip: label,
+              backgroundColor: bg,
+              foregroundColor: fg,
+              onPressed: onPressed,
+              child: Icon(icon),
+            ),
     );
   }
 
@@ -2776,24 +2890,74 @@ class _MapScreenFixedState extends State<MapScreenFixed> {
     }
   }
 
+  // First stop's departure_time for a trip (its GTFS "start_time"), cached —
+  // combined with route_id, this is the GTFS-RT spec's own recommended way
+  // to match a realtime entity to a static trip when trip_id can't be
+  // trusted (confirmed empirically: GTT's realtime trip ids live in a
+  // different numeric space than the bundled static schedule's and never
+  // match).
+  Future<String?> _tripStartTime(String tripId) async {
+    if (_tripStartTimeCache.containsKey(tripId)) {
+      return _tripStartTimeCache[tripId];
+    }
+    final row =
+        await (_db.select(_db.stopTimes)
+              ..where((st) => st.tripId.equals(tripId))
+              ..orderBy([
+                (st) => drift.OrderingTerm(expression: st.stopSequence),
+              ])
+              ..limit(1))
+            .getSingleOrNull();
+    final startTime = row?.departureTime;
+    _tripStartTimeCache[tripId] = startTime;
+    return startTime;
+  }
+
   /// Move map to the vehicle associated with given tripId if available in the realtime snapshot.
   /// Returns true if the map was moved.
-  // Looks up the live vehicle for a trip (direct match, or via the TripUpdate's
-  // vehicle descriptor as a fallback), requiring a usable lat/lon. Used both to
-  // decide whether a departure row can be tapped and to center the map on it.
-  GtfsRealtimeVehiclePosition? _findVehicleForTrip(String tripId) {
-    if (tripId.isEmpty) return null;
-    for (final v in _realtimeSnapshot.vehicles) {
-      if (v.tripId == tripId && v.latitude != null && v.longitude != null) {
-        return v;
+  // Looks up the live vehicle for a trip (direct tripId match, then the
+  // TripUpdate's vehicle descriptor, then route+start_time as a last
+  // resort), requiring a usable lat/lon. Used both to decide whether a
+  // departure row can be tapped and to center the map on it.
+  GtfsRealtimeVehiclePosition? _findVehicleForTrip(
+    String tripId, {
+    String? routeId,
+    String? startTime,
+  }) {
+    if (tripId.isNotEmpty) {
+      for (final v in _realtimeSnapshot.vehicles) {
+        if (v.tripId == tripId && v.latitude != null && v.longitude != null) {
+          return v;
+        }
+      }
+    }
+
+    if (routeId != null && startTime != null) {
+      for (final v in _realtimeSnapshot.vehicles) {
+        if (v.routeId == routeId &&
+            v.startTime == startTime &&
+            v.latitude != null &&
+            v.longitude != null) {
+          return v;
+        }
       }
     }
 
     GtfsRealtimeTripUpdate? tu;
-    for (final u in _realtimeSnapshot.tripUpdates) {
-      if (u.tripId == tripId) {
-        tu = u;
-        break;
+    if (tripId.isNotEmpty) {
+      for (final u in _realtimeSnapshot.tripUpdates) {
+        if (u.tripId == tripId) {
+          tu = u;
+          break;
+        }
+      }
+    }
+    if (tu == null && routeId != null && startTime != null) {
+      for (final u in _realtimeSnapshot.tripUpdates) {
+        if (u.routeId == routeId && u.startTime == startTime) {
+          tu = u;
+          break;
+        }
       }
     }
     if (tu == null) return null;
@@ -2821,8 +2985,16 @@ class _MapScreenFixedState extends State<MapScreenFixed> {
     return null;
   }
 
-  Future<bool> _moveMapToVehicleForTrip(String tripId) async {
-    final vehicle = _findVehicleForTrip(tripId);
+  Future<bool> _moveMapToVehicleForTrip(
+    String tripId, {
+    String? routeId,
+    String? startTime,
+  }) async {
+    final vehicle = _findVehicleForTrip(
+      tripId,
+      routeId: routeId,
+      startTime: startTime,
+    );
     if (vehicle == null) return false;
     final point = LatLng(vehicle.latitude!, vehicle.longitude!);
     // Keep the user's current zoom — only pan to the vehicle, never force a closer zoom.
@@ -2833,6 +3005,27 @@ class _MapScreenFixedState extends State<MapScreenFixed> {
       });
     }
     return true;
+  }
+
+  // Same tripId-first, route+start_time-fallback matching as
+  // _findVehicleForTrip, but for TripUpdates (used for the per-stop arrival
+  // estimate rather than the vehicle's live position).
+  GtfsRealtimeTripUpdate? _findTripUpdateForTrip(
+    String tripId, {
+    String? routeId,
+    String? startTime,
+  }) {
+    if (tripId.isNotEmpty) {
+      for (final u in _realtimeSnapshot.tripUpdates) {
+        if (u.tripId == tripId) return u;
+      }
+    }
+    if (routeId != null && startTime != null) {
+      for (final u in _realtimeSnapshot.tripUpdates) {
+        if (u.routeId == routeId && u.startTime == startTime) return u;
+      }
+    }
+    return null;
   }
 
   /// Select all variants belonging to [routeId], load their shapes and stops.
@@ -2877,63 +3070,26 @@ class _MapScreenFixedState extends State<MapScreenFixed> {
     if (sheetContext.mounted) Navigator.of(sheetContext).pop();
   }
 
-  // Grouped-per-line stop menu — the one and only stop menu in the app.
-  // With no filter, shows every line serving this stop (e.g. a plain stop
-  // tap); with variantKeys/routeIds, restricts it to just those (e.g. the
-  // stop markers shown for an already-selected line), same look either way.
-  Future<void> _showStopOverview(
-    String stopId, {
-    Set<String>? variantKeys,
-    Set<String>? routeIds,
-  }) async {
+  // Grouped-per-line stop menu — the one and only stop menu in the app,
+  // always showing every line serving this stop, regardless of how the user
+  // got here (a plain stop tap, or the marker of an already-selected line).
+  Future<void> _showStopOverview(String stopId) async {
     final now = DateTime.now();
     final stop = await (_db.select(
       _db.stops,
     )..where((s) => s.id.equals(stopId))).getSingleOrNull();
     if (stop == null) return;
 
-    Set<String>? filterTripIds;
-    if (variantKeys != null && variantKeys.isNotEmpty) {
-      filterTripIds = {};
-      for (final key in variantKeys) {
-        final v = _variantsByKey[key];
-        if (v == null) continue;
-        final trips =
-            await (_db.select(_db.trips)..where((t) {
-                  drift.Expression<bool> expr = t.routeId.equals(v.routeId);
-                  if (v.serviceId != null && v.serviceId!.isNotEmpty) {
-                    expr = expr & t.serviceId.equals(v.serviceId!);
-                  }
-                  if (v.shapeId != null && v.shapeId!.isNotEmpty) {
-                    expr = expr & t.shapeId.equals(v.shapeId!);
-                  }
-                  return expr;
-                }))
-                .get();
-        filterTripIds.addAll(trips.map((t) => t.id));
-      }
-    } else if (routeIds != null && routeIds.isNotEmpty) {
-      final tripsForRoutes = await (_db.select(
-        _db.trips,
-      )..where((t) => t.routeId.isIn(routeIds.toList()))).get();
-      filterTripIds = tripsForRoutes.map((t) => t.id).toSet();
-    }
-
-    var allStopTimes = await (_db.select(
+    final allStopTimes = await (_db.select(
       _db.stopTimes,
     )..where((st) => st.stopId.equals(stopId))).get();
-    if (filterTripIds != null) {
-      allStopTimes = allStopTimes
-          .where((st) => filterTripIds!.contains(st.tripId))
-          .toList();
-    }
     if (allStopTimes.isEmpty) {
       if (!mounted) return;
       showModalBottomSheet(
         context: context,
         builder: (ctx) => Padding(
           padding: const EdgeInsets.all(16),
-          child: Text('Nessuna corsa per ${stop.name}'),
+          child: Text('Nessuna corsa per ${_cleanStopName(stop.name)}'),
         ),
       );
       return;
@@ -2944,27 +3100,37 @@ class _MapScreenFixedState extends State<MapScreenFixed> {
     final routeRows = await _db.select(_db.routes).get();
     final routesById = {for (final r in routeRows) r.id: r};
 
-    final vehicleByTripId = <String, GtfsRealtimeVehiclePosition>{
-      for (final v in _realtimeSnapshot.vehicles)
-        if (v.tripId != null) v.tripId!: v,
-    };
-    final tripUpdateByTripId = <String, GtfsRealtimeTripUpdate>{
-      for (final u in _realtimeSnapshot.tripUpdates)
-        if (u.tripId != null) u.tripId!: u,
-    };
-
     final rows = <_DepartureRow>[];
     for (final st in allStopTimes) {
       final trip = tripsById[st.tripId];
       final route = trip == null ? null : routesById[trip.routeId];
       final scheduledSecs = _parseGtfsTime(st.departureTime);
       final scheduledTime = _dateTimeFromGtfsSeconds(now, scheduledSecs);
+      final tripId = trip?.id;
+      final routeId = trip?.routeId;
+      final tripStartTime = tripId != null
+          ? await _tripStartTime(tripId)
+          : null;
+      final vehicle = tripId == null
+          ? null
+          : _findVehicleForTrip(
+              tripId,
+              routeId: routeId,
+              startTime: tripStartTime,
+            );
+      final tripUpdate = tripId == null
+          ? null
+          : _findTripUpdateForTrip(
+              tripId,
+              routeId: routeId,
+              startTime: tripStartTime,
+            );
       final estimated = await _estimateRealtimeArrival(
         stop: stop,
         stopTime: st,
         trip: trip,
-        vehicle: trip == null ? null : vehicleByTripId[trip.id],
-        tripUpdate: trip == null ? null : tripUpdateByTripId[trip.id],
+        vehicle: vehicle,
+        tripUpdate: tripUpdate,
       );
       rows.add(
         _DepartureRow(
@@ -2973,6 +3139,8 @@ class _MapScreenFixedState extends State<MapScreenFixed> {
           route: route,
           scheduledTime: scheduledTime,
           estimatedTime: estimated,
+          hasVehicle: vehicle != null,
+          tripStartTime: tripStartTime,
         ),
       );
     }
@@ -3026,14 +3194,10 @@ class _MapScreenFixedState extends State<MapScreenFixed> {
                         children: [
                           Expanded(
                             child: Text(
-                              stop.name,
+                              _cleanStopName(stop.name),
                               style: Theme.of(context).textTheme.titleLarge,
                             ),
                           ),
-                          if (stop.code != null) ...[
-                            const SizedBox(width: 8),
-                            _buildStopCodeBadge(stop.code!),
-                          ],
                           IconButton(
                             icon: const Icon(Icons.close),
                             tooltip: 'Chiudi',
@@ -3075,6 +3239,10 @@ class _MapScreenFixedState extends State<MapScreenFixed> {
                                     futureRows[1],
                                   ).difference(now).inMinutes
                                 : null;
+                            final stopEtaPhrase = _stopMenuEtaPhrase(
+                              min1,
+                              min2,
+                            );
                             return ExpansionTile(
                               // Collapsing forgets how far this line was
                               // expanded, so reopening it starts back at 3 —
@@ -3112,8 +3280,6 @@ class _MapScreenFixedState extends State<MapScreenFixed> {
                                       ).textTheme.titleMedium,
                                     ),
                                   ),
-                                  const SizedBox(width: 4),
-                                  _buildEtaPill(context, min1, min2),
                                   IconButton(
                                     icon: const Icon(Icons.route),
                                     iconSize: 20,
@@ -3129,6 +3295,21 @@ class _MapScreenFixedState extends State<MapScreenFixed> {
                                   ),
                                 ],
                               ),
+                              subtitle: stopEtaPhrase.isEmpty
+                                  ? null
+                                  : Text(
+                                      stopEtaPhrase,
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: Theme.of(context)
+                                          .textTheme
+                                          .bodySmall
+                                          ?.copyWith(
+                                            color: Theme.of(
+                                              context,
+                                            ).colorScheme.primary,
+                                          ),
+                                    ),
                               children: [
                                 ...(() {
                                   final shown =
@@ -3145,8 +3326,7 @@ class _MapScreenFixedState extends State<MapScreenFixed> {
                                     row,
                                   ).isBefore(now.subtract(_pastTolerance));
                                   final tripId = row.stopTime.tripId;
-                                  final hasVehicle =
-                                      _findVehicleForTrip(tripId) != null;
+                                  final hasVehicle = row.hasVehicle;
                                   final isRealtime = row.estimatedTime != null;
                                   final rowHeadsign =
                                       (row.trip?.headsign as String?)?.trim();
@@ -3252,6 +3432,10 @@ class _MapScreenFixedState extends State<MapScreenFixed> {
                                             final moved =
                                                 await _moveMapToVehicleForTrip(
                                                   tripId,
+                                                  routeId:
+                                                      row.trip?.routeId
+                                                          as String?,
+                                                  startTime: row.tripStartTime,
                                                 );
                                             if (moved) {
                                               // center is already updated by _moveMapToVehicleForTrip
@@ -3351,7 +3535,8 @@ class _MapScreenFixedState extends State<MapScreenFixed> {
     final target = row.estimatedTime ?? row.scheduledTime;
     final diff = target.difference(now).inMinutes;
     if (diff <= 0) return 'in arrivo';
-    return 'tra ${diff}min';
+    if (diff > 99) return '';
+    return 'tra ${diff} min';
   }
 
   // Whether a variant is active on an arbitrary date — unlike RouteVariant's
@@ -3566,6 +3751,39 @@ class _MapScreenFixedState extends State<MapScreenFixed> {
                                 ),
                                 onPressed: () =>
                                     _openLineFiltersSheet(setModalState),
+                              ),
+                              IconButton(
+                                tooltip: _showLiveVehicles
+                                    ? 'Nascondi mezzi in tempo reale'
+                                    : 'Mostra mezzi in tempo reale',
+                                // Filled background when active (the
+                                // default) instead of just a tinted icon —
+                                // this is the app's primary realtime
+                                // feature, it should read as "on" at a
+                                // glance, not blend in with the other
+                                // toolbar icons.
+                                icon: Container(
+                                  padding: const EdgeInsets.all(4),
+                                  decoration: BoxDecoration(
+                                    shape: BoxShape.circle,
+                                    color: _showLiveVehicles
+                                        ? Theme.of(context).colorScheme.primary
+                                        : null,
+                                  ),
+                                  child: Icon(
+                                    Icons.sensors,
+                                    color: _showLiveVehicles
+                                        ? Theme.of(
+                                            context,
+                                          ).colorScheme.onPrimary
+                                        : null,
+                                  ),
+                                ),
+                                onPressed: () {
+                                  _showLiveVehicles = !_showLiveVehicles;
+                                  setState(() {});
+                                  setModalState(() {});
+                                },
                               ),
                               IconButton(
                                 tooltip: 'Seleziona tutte le linee mostrate',
@@ -4183,6 +4401,12 @@ class _DepartureRow {
   final dynamic route;
   final DateTime scheduledTime;
   final DateTime? estimatedTime;
+  // Whether a live vehicle was matched for this trip (tripId, or route+
+  // start_time fallback) — resolved once when the row is built, so the
+  // widget-building code below doesn't need to re-scan the realtime
+  // snapshot synchronously.
+  final bool hasVehicle;
+  final String? tripStartTime;
 
   const _DepartureRow({
     required this.stopTime,
@@ -4190,5 +4414,7 @@ class _DepartureRow {
     required this.route,
     required this.scheduledTime,
     required this.estimatedTime,
+    required this.hasVehicle,
+    required this.tripStartTime,
   });
 }

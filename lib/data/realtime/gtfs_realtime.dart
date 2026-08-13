@@ -47,6 +47,9 @@ GtfsRealtimeSnapshot parseGtfsRealtimeSnapshot(Uint8List decoded) {
           tripId: vehicle.hasTrip() ? vehicle.trip.tripId : null,
           routeId: vehicle.hasTrip() ? vehicle.trip.routeId : null,
           serviceDate: vehicle.hasTrip() ? vehicle.trip.startDate : null,
+          startTime: vehicle.hasTrip() && vehicle.trip.hasStartTime()
+              ? vehicle.trip.startTime
+              : null,
           vehicleId: vehicle.hasVehicle() && vehicle.vehicle.hasId()
               ? vehicle.vehicle.id
               : null,
@@ -86,6 +89,9 @@ GtfsRealtimeSnapshot parseGtfsRealtimeSnapshot(Uint8List decoded) {
           tripId: tripUpdate.hasTrip() ? tripUpdate.trip.tripId : null,
           routeId: tripUpdate.hasTrip() ? tripUpdate.trip.routeId : null,
           serviceDate: tripUpdate.hasTrip() ? tripUpdate.trip.startDate : null,
+          startTime: tripUpdate.hasTrip() && tripUpdate.trip.hasStartTime()
+              ? tripUpdate.trip.startTime
+              : null,
           timestamp: tripUpdate.hasTimestamp()
               ? DateTime.fromMillisecondsSinceEpoch(
                   tripUpdate.timestamp.toInt() * 1000,
@@ -142,6 +148,11 @@ class GtfsRealtimeVehiclePosition {
   final String? tripId;
   final String? routeId;
   final String? serviceDate;
+  // TripDescriptor.start_time (HH:MM:SS, the trip's scheduled departure
+  // from its first stop) — combined with routeId, the GTFS-RT spec's own
+  // recommended fallback for identifying a trip when trip_id can't be
+  // trusted to match the static schedule's own ids.
+  final String? startTime;
   final String? vehicleId;
   final String? vehicleLabel;
   final String? stopId;
@@ -158,6 +169,7 @@ class GtfsRealtimeVehiclePosition {
     required this.tripId,
     required this.routeId,
     required this.serviceDate,
+    required this.startTime,
     required this.vehicleId,
     required this.vehicleLabel,
     required this.stopId,
@@ -176,6 +188,7 @@ class GtfsRealtimeTripUpdate {
   final String? tripId;
   final String? routeId;
   final String? serviceDate;
+  final String? startTime;
   final DateTime? timestamp;
   final String? vehicleId;
   final String? vehicleLabel;
@@ -186,6 +199,7 @@ class GtfsRealtimeTripUpdate {
     required this.tripId,
     required this.routeId,
     required this.serviceDate,
+    required this.startTime,
     required this.timestamp,
     this.vehicleId,
     this.vehicleLabel,
@@ -437,6 +451,7 @@ class GtfsRealtimeParser {
       tripId: trip?.tripId,
       routeId: trip?.routeId,
       serviceDate: trip?.startDate,
+      startTime: null,
       vehicleId: vehicle?.id,
       vehicleLabel: vehicle?.label,
       stopId: stopId,
@@ -486,6 +501,7 @@ class GtfsRealtimeParser {
       tripId: trip?.tripId,
       routeId: trip?.routeId,
       serviceDate: trip?.startDate,
+      startTime: null,
       timestamp: timestamp,
       stopTimeUpdates: stopUpdates,
     );
