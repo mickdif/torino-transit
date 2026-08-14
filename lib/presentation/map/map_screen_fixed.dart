@@ -15,52 +15,12 @@ import 'package:torino_transit/data/realtime/realtime_matching.dart';
 import 'package:torino_transit/presentation/map/departure_row.dart';
 import 'package:torino_transit/presentation/map/stop_overview_sheet.dart';
 import 'package:torino_transit/presentation/map/route_style.dart';
+import 'package:torino_transit/presentation/map/route_variant.dart';
 import 'package:torino_transit/presentation/map/map_marker_widgets.dart';
+import 'package:torino_transit/presentation/map/nearby_lines_sheet.dart';
+import 'package:torino_transit/presentation/map/line_variant_sheet.dart';
+import 'package:torino_transit/presentation/map/line_filters_sheet.dart';
 import 'package:drift/drift.dart' as drift;
-
-// How the route selector filters variants by service calendar.
-enum _VariantDateFilter { today, all, specificDate }
-
-// Simple model for a route variant (route + service + shape)
-// key must be unique per variant e.g. '$routeId|$serviceId|$shapeId'
-class RouteVariant {
-  final String key;
-  final String routeId;
-  final String? serviceId;
-  final String? shapeId;
-  final int shapeCount;
-  final String label;
-  final bool activeToday;
-  // Earliest/latest scheduled departure across this variant's trips, in GTFS
-  // seconds-since-midnight (can exceed 86400 for after-midnight service).
-  // Null when unknown (e.g. the no-trips fallback variant) — treated as
-  // "always running" rather than filtered out.
-  final int? firstDepartureSecs;
-  final int? lastDepartureSecs;
-  // Whether the label mentions a recognizable landmark (station, metro stop,
-  // park, well-known neighborhood) — shown with a small marker in the picker
-  // so a variant's destination reads as more than just an unfamiliar name.
-  final bool isLandmark;
-  RouteVariant({
-    required this.key,
-    required this.routeId,
-    this.serviceId,
-    this.shapeId,
-    required this.shapeCount,
-    required this.label,
-    required this.activeToday,
-    this.firstDepartureSecs,
-    this.lastDepartureSecs,
-    this.isLandmark = false,
-  });
-}
-
-class RouteGroup {
-  final String shortName;
-  final String? longName;
-  final List<dynamic> routes;
-  RouteGroup({required this.shortName, required this.routes, this.longName});
-}
 
 // Small value object used when projecting a LatLng onto a polyline.
 class _ProjectPointResult {
@@ -158,7 +118,7 @@ class _MapScreenFixedState extends State<MapScreenFixed> {
   // Which variants the picker shows/lets you bulk-select: only those active
   // today (default), every variant regardless of service calendar, or only
   // those active on a specific chosen date.
-  _VariantDateFilter _variantDateFilter = _VariantDateFilter.today;
+  VariantDateFilter _variantDateFilter = VariantDateFilter.today;
   DateTime _variantFilterDate = DateTime.now();
   // Extra restriction on top of "today": only variants with a trip running
   // right now (schedule-based, not tied to the realtime feed). Only
@@ -1302,261 +1262,19 @@ class _MapScreenFixedState extends State<MapScreenFixed> {
     showModalBottomSheet(
       context: context,
       isScrollControlled: true,
-      builder: (ctx) {
-        var byStopView = false;
-        return StatefulBuilder(
-          builder: (ctx2, setModalState) {
-            Widget buildLineTile(
-              ({
-                RouteGroup group,
-                String stopId,
-                String stopName,
-                double dist,
-                Set<String> keys,
-                int? nextMinutes,
-                int? nextMinutes2,
-                String? headsign,
-              })
-              entry, {
-              bool showStopName = true,
-            }) {
-              final g = entry.group;
-              // "13 → Rivoli" — the eta lives in its own pill (below) instead
-              // of inline here, so it's never the part that gets ellipsized
-              // when a headsign is long.
-              final mainLine =
-                  entry.headsign != null && entry.headsign!.isNotEmpty
-                  ? '${g.shortName} → ${entry.headsign}'
-                  : g.shortName;
-              const compactIconConstraints = BoxConstraints(
-                minWidth: 32,
-                minHeight: 32,
-              );
-              final stopLatLon = stopLatLonById[entry.stopId];
-              // Tapping the row already selects+draws this line's currently
-              // running variants, which covers "vedi linea" for the common
-              // case — no separate button needed. "Vedi fermata" stays as a
-              // button only in the per-linea view, where each row has its
-              // own distinct stop; in per-fermata it's already on the
-              // group's header, once per stop.
-              return ListTile(
-                dense: true,
-                visualDensity: VisualDensity.compact,
-                contentPadding: const EdgeInsets.only(left: 8),
-                minLeadingWidth: 0,
-                leading: buildRouteBadge(
-                  g.routes.isNotEmpty ? g.routes.first : null,
-                  g.shortName,
-                  size: 30,
-                  fontSize: 11,
-                ),
-                title: Text(
-                  mainLine,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                ),
-                subtitle: showStopName
-                    ? Text(
-                        '${entry.stopName} · ${entry.dist.round()}m',
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: Theme.of(ctx2).textTheme.bodySmall,
-                      )
-                    : null,
-                trailing: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    buildEtaPill(ctx2, entry.nextMinutes, entry.nextMinutes2),
-                    if (showStopName) ...[
-                      const SizedBox(width: 2),
-                      IconButton(
-                        icon: const Icon(Icons.location_on_outlined),
-                        iconSize: 20,
-                        visualDensity: VisualDensity.compact,
-                        padding: EdgeInsets.zero,
-                        constraints: compactIconConstraints,
-                        tooltip: 'Vedi fermata',
-                        onPressed: stopLatLon == null
-                            ? null
-                            : () {
-                                Navigator.of(ctx2).pop();
-                                _goToStopAndHighlight(
-                                  entry.stopId,
-                                  stopLatLon.$1,
-                                  stopLatLon.$2,
-                                );
-                              },
-                      ),
-                    ],
-                  ],
-                ),
-                onTap: () async {
-                  Navigator.of(ctx2).pop();
-                  await _setVariantsSelected(entry.keys, true);
-                },
-              );
-            }
-
-            return ConstrainedBox(
-              constraints: BoxConstraints(
-                maxHeight: MediaQuery.of(ctx2).size.height * 0.85,
-              ),
-              child: Padding(
-                padding: const EdgeInsets.all(16),
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Row(
-                      children: [
-                        Expanded(
-                          child: Text(
-                            'Linee vicino a te',
-                            style: Theme.of(ctx2).textTheme.titleLarge,
-                          ),
-                        ),
-                        IconButton(
-                          icon: const Icon(Icons.route),
-                          tooltip: 'Mostra tutte sulla mappa',
-                          onPressed: () async {
-                            final allKeys = <String>{
-                              for (final entry in lineRows) ...entry.keys,
-                            };
-                            Navigator.of(ctx2).pop();
-                            await _setVariantsSelected(allKeys, true);
-                          },
-                        ),
-                        IconButton(
-                          icon: const Icon(Icons.close),
-                          tooltip: 'Chiudi',
-                          onPressed: () => Navigator.of(ctx2).pop(),
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: 4),
-                    // Toggle between "per linea" (one row per line) and "per
-                    // fermata" (each nearby stop with the lines that serve it).
-                    Align(
-                      alignment: Alignment.centerLeft,
-                      child: SegmentedButton<bool>(
-                        style: SegmentedButton.styleFrom(
-                          visualDensity: VisualDensity.compact,
-                          padding: const EdgeInsets.symmetric(horizontal: 10),
-                        ),
-                        segments: const [
-                          ButtonSegment(
-                            value: false,
-                            label: Text('Per linea'),
-                            icon: Icon(Icons.route, size: 16),
-                          ),
-                          ButtonSegment(
-                            value: true,
-                            label: Text('Per fermata'),
-                            icon: Icon(Icons.location_on, size: 16),
-                          ),
-                        ],
-                        selected: {byStopView},
-                        onSelectionChanged: (selected) {
-                          setModalState(() => byStopView = selected.first);
-                        },
-                      ),
-                    ),
-                    const SizedBox(height: 4),
-                    Flexible(
-                      child: SingleChildScrollView(
-                        child: byStopView
-                            ? Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: stopIdsOrdered
-                                    .expand(
-                                      (stopId) => [
-                                        Padding(
-                                          padding: const EdgeInsets.fromLTRB(
-                                            8,
-                                            4,
-                                            8,
-                                            0,
-                                          ),
-                                          child: Row(
-                                            children: [
-                                              Expanded(
-                                                child: Text(
-                                                  '${stopNameById[stopId] ?? stopId} · '
-                                                  '${(distByStopId[stopId] ?? 0).round()}m',
-                                                  maxLines: 1,
-                                                  overflow:
-                                                      TextOverflow.ellipsis,
-                                                  style: Theme.of(ctx2)
-                                                      .textTheme
-                                                      .titleSmall
-                                                      ?.copyWith(
-                                                        fontWeight:
-                                                            FontWeight.bold,
-                                                      ),
-                                                ),
-                                              ),
-                                              // One "vedi fermata" per stop
-                                              // group instead of repeating it
-                                              // on every line under it.
-                                              IconButton(
-                                                icon: const Icon(
-                                                  Icons.location_on_outlined,
-                                                ),
-                                                iconSize: 18,
-                                                visualDensity:
-                                                    VisualDensity.compact,
-                                                padding: EdgeInsets.zero,
-                                                constraints:
-                                                    const BoxConstraints(
-                                                      minWidth: 32,
-                                                      minHeight: 32,
-                                                    ),
-                                                tooltip: 'Vedi fermata',
-                                                onPressed:
-                                                    stopLatLonById[stopId] ==
-                                                        null
-                                                    ? null
-                                                    : () {
-                                                        final latLon =
-                                                            stopLatLonById[stopId]!;
-                                                        Navigator.of(
-                                                          ctx2,
-                                                        ).pop();
-                                                        _goToStopAndHighlight(
-                                                          stopId,
-                                                          latLon.$1,
-                                                          latLon.$2,
-                                                        );
-                                                      },
-                                              ),
-                                            ],
-                                          ),
-                                        ),
-                                        ...byStop[stopId]!.map(
-                                          (e) => buildLineTile(
-                                            e,
-                                            showStopName: false,
-                                          ),
-                                        ),
-                                        const Divider(height: 8),
-                                      ],
-                                    )
-                                    .toList(),
-                              )
-                            : Column(
-                                children: lineRows
-                                    .map((e) => buildLineTile(e))
-                                    .toList(),
-                              ),
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            );
-          },
-        );
-      },
+      builder: (ctx) => NearbyLinesSheet(
+        lineRows: lineRows,
+        byStop: byStop,
+        stopIdsOrdered: stopIdsOrdered,
+        stopNameById: stopNameById,
+        stopLatLonById: stopLatLonById,
+        distByStopId: distByStopId,
+        routeBadgeBuilder: buildRouteBadge,
+        etaPillBuilder: buildEtaPill,
+        onSelectVariants: (keys) => _setVariantsSelected(keys, true),
+        onGoToStop: (stopId, lat, lon) =>
+            _goToStopAndHighlight(stopId, lat, lon),
+      ),
     );
   }
 
@@ -1788,88 +1506,15 @@ class _MapScreenFixedState extends State<MapScreenFixed> {
     await showModalBottomSheet(
       context: context,
       isScrollControlled: true,
-      builder: (ctx) {
-        return StatefulBuilder(
-          builder: (ctx2, setSheetState) {
-            return SafeArea(
-              // Same 85%-of-screen cap as the stop menus, so a line with many
-              // variants scrolls internally instead of reaching the top.
-              child: ConstrainedBox(
-                constraints: BoxConstraints(
-                  maxHeight: MediaQuery.of(ctx2).size.height * 0.85,
-                ),
-                child: Padding(
-                  padding: const EdgeInsets.all(16),
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Row(
-                        children: [
-                          Expanded(
-                            child: Text(
-                              group.longName != null
-                                  ? '${group.shortName} - ${group.longName}'
-                                  : group.shortName,
-                              style: Theme.of(ctx2).textTheme.titleMedium,
-                            ),
-                          ),
-                          IconButton(
-                            icon: const Icon(Icons.close),
-                            onPressed: () => Navigator.of(ctx2).pop(),
-                          ),
-                        ],
-                      ),
-                      Flexible(
-                        child: SingleChildScrollView(
-                          child: Column(
-                            children: agList.map((entry) {
-                              final label = entry['label'] as String;
-                              final isLandmark =
-                                  entry['isLandmark'] as bool? ?? false;
-                              final variantKeys =
-                                  (entry['variantKeys'] as Set<String>)
-                                      .toList();
-                              final isSelected = variantKeys.any(
-                                (k) => _selectedVariantKeys.contains(k),
-                              );
-                              return CheckboxListTile(
-                                value: isSelected,
-                                onChanged: (val) async {
-                                  await _setVariantsSelected(
-                                    variantKeys,
-                                    val == true,
-                                  );
-                                  setSheetState(() {});
-                                  parentSetModalState(() {});
-                                },
-                                title: isLandmark
-                                    ? Row(
-                                        mainAxisSize: MainAxisSize.min,
-                                        children: [
-                                          Flexible(child: Text(label)),
-                                          const SizedBox(width: 4),
-                                          const Icon(
-                                            Icons.place,
-                                            size: 16,
-                                            color: Colors.grey,
-                                          ),
-                                        ],
-                                      )
-                                    : Text(label),
-                              );
-                            }).toList(),
-                          ),
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-              ),
-            );
-          },
-        );
-      },
+      builder: (ctx) => LineVariantSheet(
+        group: group,
+        agList: agList,
+        initialSelectedKeys: _selectedVariantKeys,
+        onToggle: (variantKeys, selected) async {
+          await _setVariantsSelected(variantKeys, selected);
+          parentSetModalState(() {});
+        },
+      ),
     );
   }
 
@@ -1882,151 +1527,35 @@ class _MapScreenFixedState extends State<MapScreenFixed> {
     await showModalBottomSheet(
       context: context,
       isScrollControlled: true,
-      builder: (ctx) {
-        return StatefulBuilder(
-          builder: (ctx2, setSheetState) {
-            void refresh() {
-              setSheetState(() {});
-              parentSetModalState(() {});
-            }
-
-            return SafeArea(
-              child: Padding(
-                padding: const EdgeInsets.all(16),
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Row(
-                      children: [
-                        Expanded(
-                          child: Text(
-                            'Filtri',
-                            style: Theme.of(ctx2).textTheme.titleLarge,
-                          ),
-                        ),
-                        IconButton(
-                          icon: const Icon(Icons.close),
-                          tooltip: 'Chiudi',
-                          onPressed: () => Navigator.of(ctx2).pop(),
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: 8),
-                    // Agency: built from assets/gtfs/agency.txt so it reflects
-                    // the feed's real agencies (urbano/extraurbano/
-                    // ferroviario/turistici) instead of a hardcoded split.
-                    DropdownButtonFormField<String>(
-                      initialValue: _activeRouteFilter,
-                      decoration: const InputDecoration(
-                        labelText: 'Agenzia',
-                        border: OutlineInputBorder(),
-                        isDense: true,
-                      ),
-                      items: [
-                        const DropdownMenuItem(
-                          value: 'ALL',
-                          child: Text('Tutte'),
-                        ),
-                        for (final id in _orderedAgencyIds())
-                          DropdownMenuItem(
-                            value: id,
-                            child: Text(_shortAgencyLabel(id)),
-                          ),
-                      ],
-                      onChanged: (v) {
-                        if (v == null) return;
-                        _activeRouteFilter = v;
-                        refresh();
-                      },
-                    ),
-                    SwitchListTile(
-                      contentPadding: EdgeInsets.zero,
-                      title: const Text('Solo linee notturne'),
-                      value: _onlyNightLines,
-                      onChanged: (v) {
-                        _onlyNightLines = v;
-                        refresh();
-                      },
-                    ),
-                    SwitchListTile(
-                      contentPadding: EdgeInsets.zero,
-                      title: const Text('Solo linee in servizio ora'),
-                      subtitle: _variantDateFilter != _VariantDateFilter.today
-                          ? const Text(
-                              'Disponibile solo col filtro "Attive oggi"',
-                            )
-                          : null,
-                      value: _onlyRunningNow,
-                      onChanged: _variantDateFilter != _VariantDateFilter.today
-                          ? null
-                          : (v) async {
-                              _onlyRunningNow = v;
-                              await _pruneSelectionsNotMatchingDateFilter();
-                              refresh();
-                            },
-                    ),
-                    const SizedBox(height: 12),
-                    Text('Data', style: Theme.of(ctx2).textTheme.titleSmall),
-                    const SizedBox(height: 4),
-                    Wrap(
-                      spacing: 8,
-                      children: [
-                        ChoiceChip(
-                          label: const Text('Attive oggi'),
-                          selected:
-                              _variantDateFilter == _VariantDateFilter.today,
-                          onSelected: (_) async {
-                            _variantDateFilter = _VariantDateFilter.today;
-                            await _pruneSelectionsNotMatchingDateFilter();
-                            refresh();
-                          },
-                        ),
-                        ChoiceChip(
-                          label: const Text('Tutte le varianti'),
-                          selected:
-                              _variantDateFilter == _VariantDateFilter.all,
-                          onSelected: (_) async {
-                            _variantDateFilter = _VariantDateFilter.all;
-                            await _pruneSelectionsNotMatchingDateFilter();
-                            refresh();
-                          },
-                        ),
-                        ChoiceChip(
-                          label: Text(
-                            _variantDateFilter ==
-                                    _VariantDateFilter.specificDate
-                                ? _formatDateShort(_variantFilterDate)
-                                : 'Scegli data...',
-                          ),
-                          selected:
-                              _variantDateFilter ==
-                              _VariantDateFilter.specificDate,
-                          onSelected: (_) async {
-                            final now = DateTime.now();
-                            final picked = await showDatePicker(
-                              context: ctx2,
-                              initialDate: _variantFilterDate,
-                              firstDate: DateTime(now.year - 1),
-                              lastDate: DateTime(now.year + 1),
-                            );
-                            if (picked == null) return;
-                            _variantFilterDate = picked;
-                            _variantDateFilter =
-                                _VariantDateFilter.specificDate;
-                            await _pruneSelectionsNotMatchingDateFilter();
-                            refresh();
-                          },
-                        ),
-                      ],
-                    ),
-                  ],
-                ),
-              ),
-            );
-          },
-        );
-      },
+      builder: (ctx) => LineFiltersSheet(
+        activeAgencyFilter: _activeRouteFilter,
+        onlyNightLines: _onlyNightLines,
+        onlyRunningNow: _onlyRunningNow,
+        variantDateFilter: _variantDateFilter,
+        variantFilterDate: _variantFilterDate,
+        orderedAgencyIds: _orderedAgencyIds(),
+        agencyLabel: _shortAgencyLabel,
+        formatDateShort: _formatDateShort,
+        onAgencyChanged: (v) {
+          _activeRouteFilter = v;
+          parentSetModalState(() {});
+        },
+        onNightLinesToggled: (v) {
+          _onlyNightLines = v;
+          parentSetModalState(() {});
+        },
+        onRunningNowToggled: (v) async {
+          _onlyRunningNow = v;
+          await _pruneSelectionsNotMatchingDateFilter();
+          parentSetModalState(() {});
+        },
+        onDateFilterChanged: (filter, date) async {
+          _variantDateFilter = filter;
+          if (date != null) _variantFilterDate = date;
+          await _pruneSelectionsNotMatchingDateFilter();
+          parentSetModalState(() {});
+        },
+      ),
     );
   }
 
@@ -2878,18 +2407,18 @@ class _MapScreenFixedState extends State<MapScreenFixed> {
   bool _variantMatchesDateFilter(RouteVariant v) {
     final bool matchesDate;
     switch (_variantDateFilter) {
-      case _VariantDateFilter.all:
+      case VariantDateFilter.all:
         matchesDate = true;
         break;
-      case _VariantDateFilter.today:
+      case VariantDateFilter.today:
         matchesDate = v.activeToday;
         break;
-      case _VariantDateFilter.specificDate:
+      case VariantDateFilter.specificDate:
         matchesDate = _isVariantActiveOn(v, _variantFilterDate);
         break;
     }
     if (!matchesDate) return false;
-    if (_onlyRunningNow && _variantDateFilter == _VariantDateFilter.today) {
+    if (_onlyRunningNow && _variantDateFilter == VariantDateFilter.today) {
       return _variantRunningNow(v);
     }
     return true;
@@ -2918,7 +2447,7 @@ class _MapScreenFixedState extends State<MapScreenFixed> {
   // a looser filter (e.g. "tutte") doesn't linger invisible on the map once
   // the filter narrows.
   Future<void> _pruneSelectionsNotMatchingDateFilter() async {
-    if (_variantDateFilter == _VariantDateFilter.all) return;
+    if (_variantDateFilter == VariantDateFilter.all) return;
     final toRemove = _selectedVariantKeys.where((k) {
       final v = _variantsByKey[k];
       return v != null && !_variantMatchesDateFilter(v);
@@ -2937,7 +2466,7 @@ class _MapScreenFixedState extends State<MapScreenFixed> {
       final v = entry.value;
       final route = _routeById(v.routeId);
       if (!_routeMatchesFilters(route)) continue;
-      if (_variantDateFilter != _VariantDateFilter.all &&
+      if (_variantDateFilter != VariantDateFilter.all &&
           !_variantMatchesDateFilter(v)) {
         continue;
       }
@@ -3068,7 +2597,7 @@ class _MapScreenFixedState extends State<MapScreenFixed> {
                                       _onlyNightLines ||
                                       _onlyRunningNow ||
                                       _variantDateFilter !=
-                                          _VariantDateFilter.today,
+                                          VariantDateFilter.today,
                                   smallSize: 8,
                                   child: const Icon(Icons.tune),
                                 ),
@@ -3120,7 +2649,7 @@ class _MapScreenFixedState extends State<MapScreenFixed> {
                                   await _selectAllMatchingFilter(
                                     onlyActive:
                                         _variantDateFilter !=
-                                        _VariantDateFilter.all,
+                                        VariantDateFilter.all,
                                   );
                                   setModalState(() {});
                                 },
