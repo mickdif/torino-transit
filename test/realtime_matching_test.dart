@@ -193,6 +193,65 @@ void main() {
         isNull,
       );
     });
+
+    // GTT's real feed never populates TripDescriptor.route_id on TripUpdate
+    // messages (confirmed empirically against the live feed: 0/300+ had a
+    // non-empty route_id, vs. 100% on VehiclePosition) — so route_id+
+    // start_time can only ever match by cross-referencing each candidate's
+    // vehicle_id against the vehicle position feed, which does carry route_id.
+    test('matches by start_time + vehicle route_id when the TripUpdate itself '
+        'has no route_id (the real GTT shape)', () {
+      final wanted = tripUpdate(
+        entityId: 'wanted',
+        routeId: null,
+        startTime: '12:40:00',
+        vehicleId: 'BUS-7',
+      );
+      final snapshot = snapshotOf(
+        // Two vehicles on different routes, both reporting the position
+        // feed's reliable route_id.
+        vehicles: [
+          vehicle(vehicleId: 'BUS-7', routeId: '15U'),
+          vehicle(vehicleId: 'BUS-9', routeId: '4U'),
+        ],
+        tripUpdates: [
+          // Same start_time, different route — must not be picked.
+          tripUpdate(
+            entityId: 'wrongRoute',
+            routeId: null,
+            startTime: '12:40:00',
+            vehicleId: 'BUS-9',
+          ),
+          wanted,
+        ],
+      );
+      final found = findTripUpdateForTrip(
+        snapshot,
+        'staticTripId',
+        routeId: '15U',
+        startTime: '12:40:00',
+      );
+      expect(found, same(wanted));
+    });
+
+    test(
+      'does not match when the candidate vehicle is on a different route',
+      () {
+        final snapshot = snapshotOf(
+          vehicles: [vehicle(vehicleId: 'BUS-9', routeId: '4U')],
+          tripUpdates: [tripUpdate(startTime: '12:40:00', vehicleId: 'BUS-9')],
+        );
+        expect(
+          findTripUpdateForTrip(
+            snapshot,
+            'staticTripId',
+            routeId: '15U',
+            startTime: '12:40:00',
+          ),
+          isNull,
+        );
+      },
+    );
   });
 
   group('estimateArrivalFromTripUpdate', () {

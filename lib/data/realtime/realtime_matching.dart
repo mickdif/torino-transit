@@ -69,9 +69,20 @@ GtfsRealtimeVehiclePosition? findVehicleForTrip(
   return null;
 }
 
-/// Same trip_id-first, route+start_time-fallback matching as
-/// [findVehicleForTrip], but for TripUpdates (used for the per-stop arrival
-/// estimate rather than the vehicle's live position).
+/// Finds the live TripUpdate for a static [tripId]: exact trip_id match
+/// first (per the GTFS-RT spec, though GTT's trip_ids never actually
+/// coincide with the static schedule's — see the file-level comment), then
+/// by route_id + start_time, cross-referencing the vehicle position feed to
+/// get each candidate's route_id.
+///
+/// GTT's TripUpdate messages never populate their own TripDescriptor's
+/// route_id (confirmed empirically: 0 non-empty route_id across hundreds of
+/// live TripUpdates, vs. 100% presence on VehiclePosition) — so a direct
+/// route_id+start_time match on the TripUpdate side alone can never succeed
+/// against this feed. The vehicle position feed reliably carries route_id,
+/// and ~95% of vehicle_ids are shared between the two feeds, so looking up
+/// each start-time-matching TripUpdate's vehicle in the position feed is
+/// the only currently-viable way to confirm which route it belongs to.
 GtfsRealtimeTripUpdate? findTripUpdateForTrip(
   GtfsRealtimeSnapshot snapshot,
   String tripId, {
@@ -83,10 +94,22 @@ GtfsRealtimeTripUpdate? findTripUpdateForTrip(
       if (u.tripId == tripId) return u;
     }
   }
-  if (routeId != null && startTime != null) {
-    for (final u in snapshot.tripUpdates) {
-      if (u.routeId == routeId && u.startTime == startTime) return u;
+  if (routeId == null || startTime == null) return null;
+
+  // Direct match, kept first in case GTT ever starts populating route_id.
+  for (final u in snapshot.tripUpdates) {
+    if (u.routeId == routeId && u.startTime == startTime) return u;
+  }
+
+  final routeIdByVehicleId = <String, String>{};
+  for (final v in snapshot.vehicles) {
+    if (v.vehicleId != null && v.routeId != null) {
+      routeIdByVehicleId[v.vehicleId!] = v.routeId!;
     }
+  }
+  for (final u in snapshot.tripUpdates) {
+    if (u.startTime != startTime || u.vehicleId == null) continue;
+    if (routeIdByVehicleId[u.vehicleId!] == routeId) return u;
   }
   return null;
 }
