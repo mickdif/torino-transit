@@ -9,6 +9,7 @@ import 'package:torino_transit/data/local/database.dart';
 import 'package:torino_transit/data/gtfs/gtfs_importer.dart';
 import 'package:torino_transit/data/gtfs/gtfs_service_calendar.dart';
 import 'package:torino_transit/data/gtfs/gtfs_agency.dart';
+import 'package:torino_transit/data/gtfs/gtfs_time.dart';
 import 'package:torino_transit/data/realtime/gtfs_realtime.dart';
 import 'package:drift/drift.dart' as drift;
 
@@ -844,8 +845,8 @@ class _MapScreenFixedState extends State<MapScreenFixed> {
                   .getSingleOrNull();
               final minT = row?.read<String?>('min_t');
               final maxT = row?.read<String?>('max_t');
-              if (minT != null) firstDepartureSecs = _parseGtfsTime(minT);
-              if (maxT != null) lastDepartureSecs = _parseGtfsTime(maxT);
+              if (minT != null) firstDepartureSecs = parseGtfsTime(minT);
+              if (maxT != null) lastDepartureSecs = parseGtfsTime(maxT);
             } catch (_) {
               // Leave null — treated as "always running" rather than filtered out.
             }
@@ -1609,14 +1610,14 @@ class _MapScreenFixedState extends State<MapScreenFixed> {
     if (rows.isEmpty) return null;
     final nextT = rows[0].read<String?>('dep_t');
     if (nextT == null) return null;
-    final diffSecs = _parseGtfsTime(nextT) - nowSecs;
+    final diffSecs = parseGtfsTime(nextT) - nowSecs;
     if (diffSecs < 0) return null;
 
     int? minutes2;
     if (rows.length > 1) {
       final secondT = rows[1].read<String?>('dep_t');
       if (secondT != null) {
-        final diffSecs2 = _parseGtfsTime(secondT) - nowSecs;
+        final diffSecs2 = parseGtfsTime(secondT) - nowSecs;
         if (diffSecs2 >= 0) minutes2 = (diffSecs2 / 60).round();
       }
     }
@@ -2300,7 +2301,23 @@ class _MapScreenFixedState extends State<MapScreenFixed> {
     // Ignore obviously-wrong matches (e.g. a stale/misrouted vehicle far
     // from any of this route's shapes).
     if (bestShape == null || bestDistance > 300.0) return null;
-    return _bearingDegrees(bestShape[bestSegment], bestShape[bestSegment + 1]);
+    final tangentBearing = _bearingDegrees(
+      bestShape[bestSegment],
+      bestShape[bestSegment + 1],
+    );
+
+    // Guard against locking onto the wrong direction's shape when a line's
+    // two directions run close together (opposite sides of the same
+    // street): "closest shape" alone can't tell them apart, so if the
+    // tangent disagrees sharply with the feed's own raw bearing, trust the
+    // raw one instead of a confidently wrong tangent.
+    final rawBearing = vehicle.bearing;
+    if (rawBearing != null) {
+      final diff = (tangentBearing - rawBearing).abs() % 360;
+      final angularDiff = diff > 180 ? 360 - diff : diff;
+      if (angularDiff > 100) return rawBearing;
+    }
+    return tangentBearing;
   }
 
   // Colored circular line badge shared by the departure panels (stop
@@ -2518,42 +2535,6 @@ class _MapScreenFixedState extends State<MapScreenFixed> {
       );
     }
 
-    // If the user highlighted a trip, render a prominent red arrow marker for it on top.
-    if (_highlightedTripId != null) {
-      GtfsRealtimeVehiclePosition? hv;
-      for (final v in _realtimeSnapshot.vehicles) {
-        if (v.tripId == _highlightedTripId) {
-          hv = v;
-          break;
-        }
-      }
-
-      if (hv != null && hv.latitude != null && hv.longitude != null) {
-        final angle = ((hv.bearing ?? 0.0) * math.pi) / 180.0;
-        markers.add(
-          Marker(
-            width: 52,
-            height: 52,
-            point: LatLng(hv.latitude!, hv.longitude!),
-            builder: (ctx) => Transform.rotate(
-              angle: angle,
-              child: Icon(Icons.navigation, color: Colors.red, size: 44),
-            ),
-          ),
-        );
-      } else if (_highlightedTripPosition != null) {
-        // Fallback: show red arrow at the stored fallback position (usually the stop)
-        markers.add(
-          Marker(
-            width: 48,
-            height: 48,
-            point: _highlightedTripPosition!,
-            builder: (ctx) =>
-                const Icon(Icons.navigation, color: Colors.red, size: 40),
-          ),
-        );
-      }
-    }
     return markers;
   }
 
@@ -3070,6 +3051,120 @@ class _MapScreenFixedState extends State<MapScreenFixed> {
     if (sheetContext.mounted) Navigator.of(sheetContext).pop();
   }
 
+  // A single departure row, shared by both stop-menu views ("Per linea" and
+  // "Cronologico") — tapping it highlights the trip, selects its route
+  // variants, and pans the map to the live vehicle if one is matched.
+  // [showLineBadge] adds a leading route badge, used only in the
+  // chronological view where rows from different lines are interleaved.
+  Widget _buildDepartureTile(
+    BuildContext ctx2,
+    _DepartureRow row,
+    DateTime now, {
+    required Stop stop,
+    bool showLineBadge = false,
+  }) {
+    final isPast = _sortDepartureTime(
+      row,
+    ).isBefore(now.subtract(_pastTolerance));
+    final tripId = row.stopTime.tripId;
+    final hasVehicle = row.hasVehicle;
+    final isRealtime = row.estimatedTime != null;
+    final rowHeadsign = (row.trip?.headsign as String?)?.trim();
+    final shortName = (row.route?.shortName ?? row.trip?.routeId ?? 'linea')
+        .toString();
+    return ListTile(
+      dense: true,
+      visualDensity: VisualDensity.compact,
+      enabled: hasVehicle,
+      leading: showLineBadge
+          ? _buildRouteBadge(row.route, shortName, size: 28, fontSize: 10)
+          : null,
+      // Time and "tra Xmin" stay fixed-width so they're never the part that
+      // truncates; the headsign — shown per-row since a short-turn run can
+      // terminate earlier than the group's usual destination — is what
+      // gives way if space is tight.
+      title: Row(
+        children: [
+          Text(
+            isRealtime
+                ? _formatClock(row.estimatedTime!)
+                : _formatClock(row.scheduledTime),
+            style: TextStyle(
+              color: isPast ? Colors.grey : Colors.black,
+              fontWeight: FontWeight.w600,
+              fontSize: showLineBadge ? 16 : 14,
+            ),
+          ),
+          const SizedBox(width: 6),
+          Text(
+            isPast ? 'Corsa passata' : _minutesUntilLabel(row, now),
+            style: Theme.of(ctx2).textTheme.bodySmall?.copyWith(
+              color: isPast ? Colors.grey : Theme.of(ctx2).colorScheme.primary,
+              fontSize: showLineBadge ? 13 : null,
+            ),
+          ),
+          if (rowHeadsign != null && rowHeadsign.isNotEmpty) ...[
+            const SizedBox(width: 6),
+            Expanded(
+              child: Text(
+                '→ $rowHeadsign',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: Theme.of(ctx2).textTheme.bodySmall?.copyWith(
+                  color: isPast ? Colors.grey : null,
+                  fontSize: showLineBadge ? 13 : null,
+                ),
+              ),
+            ),
+          ] else
+            const Spacer(),
+          Tooltip(
+            message: isRealtime
+                ? 'Orario stimato in tempo reale'
+                : 'Orario da programma',
+            child: Icon(
+              isRealtime ? Icons.sensors : Icons.schedule,
+              size: 14,
+              color: Colors.grey,
+            ),
+          ),
+        ],
+      ),
+      onTap: !hasVehicle
+          ? null
+          : () async {
+              final routeId =
+                  row.trip?.routeId ?? row.route?.id ?? row.trip?.routeId;
+              // Highlight and select route variants
+              _highlightedTripId = tripId;
+              // try to capture shapeId for the trip so we can split the polyline
+              try {
+                _highlightedShapeId = row.trip?.shapeId as String?;
+              } catch (_) {
+                _highlightedShapeId = null;
+              }
+              _highlightedTripPosition = LatLng(stop.lat, stop.lon);
+              if (routeId != null) {
+                await _selectVariantsForRoute(routeId);
+              }
+              setState(() {});
+
+              final moved = await _moveMapToVehicleForTrip(
+                tripId,
+                routeId: row.trip?.routeId as String?,
+                startTime: row.tripStartTime,
+              );
+              if (moved) {
+                // center is already updated by _moveMapToVehicleForTrip
+                _highlightedTripPosition = _currentCenter;
+                if (ctx2.mounted) {
+                  Navigator.of(ctx2).pop();
+                }
+              }
+            },
+    );
+  }
+
   // Grouped-per-line stop menu — the one and only stop menu in the app,
   // always showing every line serving this stop, regardless of how the user
   // got here (a plain stop tap, or the marker of an already-selected line).
@@ -3103,9 +3198,24 @@ class _MapScreenFixedState extends State<MapScreenFixed> {
     final rows = <_DepartureRow>[];
     for (final st in allStopTimes) {
       final trip = tripsById[st.tripId];
+      // Skip trips whose service calendar isn't active today — stop_times
+      // has one row per trip regardless of which days it runs, so without
+      // this every departure row would appear 2-3x (once per weekday/
+      // Saturday/Sunday variant of the same route+time).
+      final serviceId = trip?.serviceId;
+      if (serviceId != null &&
+          serviceId.isNotEmpty &&
+          _serviceCalendar?.isActive(serviceId, now) == false) {
+        continue;
+      }
       final route = trip == null ? null : routesById[trip.routeId];
-      final scheduledSecs = _parseGtfsTime(st.departureTime);
-      final scheduledTime = _dateTimeFromGtfsSeconds(now, scheduledSecs);
+      final scheduledSecs = parseGtfsTime(st.departureTime);
+      final scheduledTime = dateTimeFromGtfsSeconds(
+        now,
+        scheduledSecs,
+        now: now,
+        pastTolerance: _pastTolerance,
+      );
       final tripId = trip?.id;
       final routeId = trip?.routeId;
       final tripStartTime = tripId != null
@@ -3174,6 +3284,11 @@ class _MapScreenFixedState extends State<MapScreenFixed> {
         // time); collapsing a group's tile resets its entry, so reopening it
         // starts back at the default 3 — local to this sheet.
         final shownCountByGroup = <String, int>{};
+        // "Per linea" (grouped, default) vs "Cronologico" (every departure
+        // from every line at this stop, merged and sorted purely by time —
+        // mirrors how a real countdown display at the stop would read).
+        var chronological = false;
+        var shownChronoCount = 15;
         return StatefulBuilder(
           builder: (ctx2, setModalState) {
             // Cap the height so the sheet never reaches the very top of the
@@ -3194,7 +3309,9 @@ class _MapScreenFixedState extends State<MapScreenFixed> {
                         children: [
                           Expanded(
                             child: Text(
-                              _cleanStopName(stop.name),
+                              stop.code != null && stop.code!.isNotEmpty
+                                  ? '${_cleanStopName(stop.name)} · ${stop.code}'
+                                  : _cleanStopName(stop.name),
                               style: Theme.of(context).textTheme.titleLarge,
                             ),
                           ),
@@ -3206,265 +3323,192 @@ class _MapScreenFixedState extends State<MapScreenFixed> {
                         ],
                       ),
                       const SizedBox(height: 8),
-                      for (final entry in groups.entries)
-                        Builder(
-                          builder: (context) {
-                            final shortName = entry.key;
-                            // Collapsed-row eta and representative headsign,
-                            // from the rows already in hand — no extra
-                            // query, and consistent with the pill used in
-                            // "Linee vicino a te". Different runs of the
-                            // line can still terminate early (short-turns),
-                            // so this is "the" destination only in the
-                            // common case — each expanded row below shows
-                            // its own headsign for the rare exception.
-                            final futureRows = entry.value
-                                .where(
-                                  (r) => !_sortDepartureTime(
-                                    r,
-                                  ).isBefore(now.subtract(_pastTolerance)),
-                                )
-                                .toList();
-                            final headsign = futureRows.isNotEmpty
-                                ? (futureRows[0].trip?.headsign as String?)
-                                      ?.trim()
-                                : null;
-                            final min1 = futureRows.isNotEmpty
-                                ? _sortDepartureTime(
-                                    futureRows[0],
-                                  ).difference(now).inMinutes
-                                : null;
-                            final min2 = futureRows.length > 1
-                                ? _sortDepartureTime(
-                                    futureRows[1],
-                                  ).difference(now).inMinutes
-                                : null;
-                            final stopEtaPhrase = _stopMenuEtaPhrase(
-                              min1,
-                              min2,
-                            );
-                            return ExpansionTile(
-                              // Collapsing forgets how far this line was
-                              // expanded, so reopening it starts back at 3 —
-                              // "mostra altre" progress isn't meant to persist.
-                              onExpansionChanged: (expanded) {
-                                if (!expanded) {
-                                  setModalState(() {
-                                    shownCountByGroup.remove(entry.key);
-                                  });
-                                }
-                              },
-                              tilePadding: const EdgeInsets.only(
-                                left: 8,
-                                right: 4,
-                              ),
-                              leading: _buildRouteBadge(
-                                entry.value.isNotEmpty
-                                    ? entry.value.first.route
-                                    : null,
-                                shortName,
-                                size: 32,
-                                fontSize: 11,
-                              ),
-                              title: Row(
-                                children: [
-                                  Expanded(
-                                    child: Text(
-                                      headsign != null && headsign.isNotEmpty
-                                          ? '$shortName → $headsign'
-                                          : shortName,
-                                      maxLines: 1,
-                                      overflow: TextOverflow.ellipsis,
-                                      style: Theme.of(
-                                        context,
-                                      ).textTheme.titleMedium,
+                      Row(
+                        children: [
+                          Expanded(
+                            child: ChoiceChip(
+                              label: const Text('Per linea'),
+                              selected: !chronological,
+                              showCheckmark: false,
+                              onSelected: (_) =>
+                                  setModalState(() => chronological = false),
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: ChoiceChip(
+                              label: const Text('Cronologico'),
+                              selected: chronological,
+                              showCheckmark: false,
+                              onSelected: (_) =>
+                                  setModalState(() => chronological = true),
+                            ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 8),
+                      if (chronological) ...[
+                        for (final row in rows.take(shownChronoCount))
+                          _buildDepartureTile(
+                            ctx2,
+                            row,
+                            now,
+                            stop: stop,
+                            showLineBadge: true,
+                          ),
+                        if (shownChronoCount < rows.length)
+                          TextButton(
+                            onPressed: () => setModalState(() {
+                              shownChronoCount = math.min(
+                                shownChronoCount + 10,
+                                rows.length,
+                              );
+                            }),
+                            child: const Text('Mostra altre corse'),
+                          ),
+                      ] else
+                        for (final entry in groups.entries)
+                          Builder(
+                            builder: (context) {
+                              final shortName = entry.key;
+                              // Collapsed-row eta and representative headsign,
+                              // from the rows already in hand — no extra
+                              // query, and consistent with the pill used in
+                              // "Linee vicino a te". Different runs of the
+                              // line can still terminate early (short-turns),
+                              // so this is "the" destination only in the
+                              // common case — each expanded row below shows
+                              // its own headsign for the rare exception.
+                              final futureRows = entry.value
+                                  .where(
+                                    (r) => !_sortDepartureTime(
+                                      r,
+                                    ).isBefore(now.subtract(_pastTolerance)),
+                                  )
+                                  .toList();
+                              final headsign = futureRows.isNotEmpty
+                                  ? (futureRows[0].trip?.headsign as String?)
+                                        ?.trim()
+                                  : null;
+                              final min1 = futureRows.isNotEmpty
+                                  ? _sortDepartureTime(
+                                      futureRows[0],
+                                    ).difference(now).inMinutes
+                                  : null;
+                              final min2 = futureRows.length > 1
+                                  ? _sortDepartureTime(
+                                      futureRows[1],
+                                    ).difference(now).inMinutes
+                                  : null;
+                              final stopEtaPhrase = _stopMenuEtaPhrase(
+                                min1,
+                                min2,
+                              );
+                              return ExpansionTile(
+                                // Collapsing forgets how far this line was
+                                // expanded, so reopening it starts back at 3 —
+                                // "mostra altre" progress isn't meant to persist.
+                                onExpansionChanged: (expanded) {
+                                  if (!expanded) {
+                                    setModalState(() {
+                                      shownCountByGroup.remove(entry.key);
+                                    });
+                                  }
+                                },
+                                tilePadding: const EdgeInsets.only(
+                                  left: 8,
+                                  right: 4,
+                                ),
+                                leading: _buildRouteBadge(
+                                  entry.value.isNotEmpty
+                                      ? entry.value.first.route
+                                      : null,
+                                  shortName,
+                                  size: 32,
+                                  fontSize: 11,
+                                ),
+                                title: Row(
+                                  children: [
+                                    Expanded(
+                                      child: Text(
+                                        headsign != null && headsign.isNotEmpty
+                                            ? '$shortName → $headsign'
+                                            : shortName,
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: Theme.of(
+                                          context,
+                                        ).textTheme.titleMedium,
+                                      ),
                                     ),
-                                  ),
-                                  IconButton(
-                                    icon: const Icon(Icons.route),
-                                    iconSize: 20,
-                                    visualDensity: VisualDensity.compact,
-                                    padding: EdgeInsets.zero,
-                                    constraints: const BoxConstraints(
-                                      minWidth: 32,
-                                      minHeight: 32,
+                                    IconButton(
+                                      icon: const Icon(Icons.route),
+                                      iconSize: 20,
+                                      visualDensity: VisualDensity.compact,
+                                      padding: EdgeInsets.zero,
+                                      constraints: const BoxConstraints(
+                                        minWidth: 32,
+                                        minHeight: 32,
+                                      ),
+                                      tooltip: 'Vedi linea sulla mappa',
+                                      onPressed: () => _viewLineFromStopMenu(
+                                        ctx2,
+                                        shortName,
+                                      ),
                                     ),
-                                    tooltip: 'Vedi linea sulla mappa',
-                                    onPressed: () =>
-                                        _viewLineFromStopMenu(ctx2, shortName),
-                                  ),
-                                ],
-                              ),
-                              subtitle: stopEtaPhrase.isEmpty
-                                  ? null
-                                  : Text(
-                                      stopEtaPhrase,
-                                      maxLines: 1,
-                                      overflow: TextOverflow.ellipsis,
-                                      style: Theme.of(context)
-                                          .textTheme
-                                          .bodySmall
-                                          ?.copyWith(
-                                            color: Theme.of(
-                                              context,
-                                            ).colorScheme.primary,
-                                          ),
-                                    ),
-                              children: [
-                                ...(() {
-                                  final shown =
-                                      shownCountByGroup[entry.key] ?? 3;
-                                  return shown >= entry.value.length
-                                      ? entry.value
-                                      : _pickDisplayRows(
-                                          entry.value,
-                                          now,
-                                          count: shown,
-                                        );
-                                }()).map<Widget>((row) {
-                                  final isPast = _sortDepartureTime(
-                                    row,
-                                  ).isBefore(now.subtract(_pastTolerance));
-                                  final tripId = row.stopTime.tripId;
-                                  final hasVehicle = row.hasVehicle;
-                                  final isRealtime = row.estimatedTime != null;
-                                  final rowHeadsign =
-                                      (row.trip?.headsign as String?)?.trim();
-                                  return ListTile(
-                                    dense: true,
-                                    visualDensity: VisualDensity.compact,
-                                    enabled: hasVehicle,
-                                    // Time and "tra Xmin" stay fixed-width so
-                                    // they're never the part that truncates;
-                                    // the headsign — shown per-row since a
-                                    // short-turn run can terminate earlier
-                                    // than the group's usual destination —
-                                    // is what gives way if space is tight.
-                                    title: Row(
-                                      children: [
-                                        Text(
-                                          isRealtime
-                                              ? _formatClock(row.estimatedTime!)
-                                              : _formatClock(row.scheduledTime),
-                                          style: isPast
-                                              ? const TextStyle(
-                                                  color: Colors.grey,
-                                                )
-                                              : null,
-                                        ),
-                                        const SizedBox(width: 6),
-                                        Text(
-                                          isPast
-                                              ? 'Corsa passata'
-                                              : _minutesUntilLabel(row, now),
-                                          style: Theme.of(context)
-                                              .textTheme
-                                              .bodySmall
-                                              ?.copyWith(
-                                                color: isPast
-                                                    ? Colors.grey
-                                                    : Theme.of(
-                                                        context,
-                                                      ).colorScheme.primary,
-                                              ),
-                                        ),
-                                        if (rowHeadsign != null &&
-                                            rowHeadsign.isNotEmpty) ...[
-                                          const SizedBox(width: 6),
-                                          Expanded(
-                                            child: Text(
-                                              '→ $rowHeadsign',
-                                              maxLines: 1,
-                                              overflow: TextOverflow.ellipsis,
-                                              style: Theme.of(context)
-                                                  .textTheme
-                                                  .bodySmall
-                                                  ?.copyWith(
-                                                    color: isPast
-                                                        ? Colors.grey
-                                                        : null,
-                                                  ),
+                                  ],
+                                ),
+                                subtitle: stopEtaPhrase.isEmpty
+                                    ? null
+                                    : Text(
+                                        stopEtaPhrase,
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: Theme.of(context)
+                                            .textTheme
+                                            .bodySmall
+                                            ?.copyWith(
+                                              color: Theme.of(
+                                                context,
+                                              ).colorScheme.primary,
                                             ),
-                                          ),
-                                        ] else
-                                          const Spacer(),
-                                        Tooltip(
-                                          message: isRealtime
-                                              ? 'Orario stimato in tempo reale'
-                                              : 'Orario da programma',
-                                          child: Icon(
-                                            isRealtime
-                                                ? Icons.sensors
-                                                : Icons.schedule,
-                                            size: 14,
-                                            color: Colors.grey,
-                                          ),
-                                        ),
-                                      ],
+                                      ),
+                                children: [
+                                  ...(() {
+                                    final shown =
+                                        shownCountByGroup[entry.key] ?? 3;
+                                    return shown >= entry.value.length
+                                        ? entry.value
+                                        : _pickDisplayRows(
+                                            entry.value,
+                                            now,
+                                            count: shown,
+                                          );
+                                  }()).map<Widget>(
+                                    (row) => _buildDepartureTile(
+                                      ctx2,
+                                      row,
+                                      now,
+                                      stop: stop,
                                     ),
-                                    onTap: !hasVehicle
-                                        ? null
-                                        : () async {
-                                            final routeId =
-                                                row.trip?.routeId ??
-                                                row.route?.id ??
-                                                row.trip?.routeId;
-                                            // Highlight and select route variants
-                                            _highlightedTripId = tripId;
-                                            // try to capture shapeId for the trip so we can split the polyline
-                                            try {
-                                              _highlightedShapeId =
-                                                  row.trip?.shapeId as String?;
-                                            } catch (_) {
-                                              _highlightedShapeId = null;
-                                            }
-                                            _highlightedTripPosition = LatLng(
-                                              stop.lat,
-                                              stop.lon,
-                                            );
-                                            if (routeId != null) {
-                                              await _selectVariantsForRoute(
-                                                routeId,
-                                              );
-                                            }
-                                            setState(() {});
-
-                                            final moved =
-                                                await _moveMapToVehicleForTrip(
-                                                  tripId,
-                                                  routeId:
-                                                      row.trip?.routeId
-                                                          as String?,
-                                                  startTime: row.tripStartTime,
-                                                );
-                                            if (moved) {
-                                              // center is already updated by _moveMapToVehicleForTrip
-                                              _highlightedTripPosition =
-                                                  _currentCenter;
-                                              if (ctx2.mounted) {
-                                                Navigator.of(ctx2).pop();
-                                              }
-                                            }
-                                          },
-                                  );
-                                }),
-                                if ((shownCountByGroup[entry.key] ?? 3) <
-                                    entry.value.length)
-                                  TextButton(
-                                    onPressed: () => setModalState(() {
-                                      final current =
-                                          shownCountByGroup[entry.key] ?? 3;
-                                      shownCountByGroup[entry.key] = math.min(
-                                        current + 5,
-                                        entry.value.length,
-                                      );
-                                    }),
-                                    child: const Text('Mostra altre corse'),
                                   ),
-                              ],
-                            );
-                          },
-                        ),
+                                  if ((shownCountByGroup[entry.key] ?? 3) <
+                                      entry.value.length)
+                                    TextButton(
+                                      onPressed: () => setModalState(() {
+                                        final current =
+                                            shownCountByGroup[entry.key] ?? 3;
+                                        shownCountByGroup[entry.key] = math.min(
+                                          current + 5,
+                                          entry.value.length,
+                                        );
+                                      }),
+                                      child: const Text('Mostra altre corse'),
+                                    ),
+                                ],
+                              );
+                            },
+                          ),
                     ],
                   ),
                 ),
@@ -4079,9 +4123,11 @@ class _MapScreenFixedState extends State<MapScreenFixed> {
         final delay =
             matching.arrivalDelaySeconds ?? matching.departureDelaySeconds;
         if (delay != null) {
-          return _dateTimeFromGtfsSeconds(
-            DateTime.now(),
-            _parseGtfsTime(stopTime.departureTime),
+          final now = DateTime.now();
+          return dateTimeFromGtfsSeconds(
+            now,
+            parseGtfsTime(stopTime.departureTime),
+            now: now,
           ).add(Duration(seconds: delay));
         }
       }
@@ -4324,25 +4370,6 @@ class _MapScreenFixedState extends State<MapScreenFixed> {
     );
   }
 
-  DateTime _dateTimeFromGtfsSeconds(DateTime baseDate, int seconds) {
-    // Build a DateTime for the GTFS seconds relative to the provided base date.
-    // If the resulting time is already in the past (earlier today), assume the
-    // service refers to the next day's occurrence and advance by one day. This
-    // handles feeds that express early-morning services using absolute times
-    // (e.g. "03:00:00") instead of extended hours ("27:00:00").
-    final base = DateTime(baseDate.year, baseDate.month, baseDate.day);
-    DateTime dt = base.add(Duration(seconds: seconds));
-    final now = DateTime.now();
-    // Consider times within a small past tolerance as already departed; map any
-    // strictly past scheduled time to the next day so we show upcoming runs.
-    // Use a slightly larger tolerance so that very recent departures (e.g. a
-    // few minutes ago) are still considered "current" by the UI.
-    if (dt.isBefore(now.subtract(_pastTolerance))) {
-      dt = dt.add(const Duration(days: 1));
-    }
-    return dt;
-  }
-
   DateTime _sortDepartureTime(_DepartureRow row) =>
       row.estimatedTime ?? row.scheduledTime;
 
@@ -4379,19 +4406,6 @@ class _MapScreenFixedState extends State<MapScreenFixed> {
 
   String _formatDateShort(DateTime dt) {
     return '${dt.day.toString().padLeft(2, '0')}/${dt.month.toString().padLeft(2, '0')}/${dt.year}';
-  }
-
-  int _parseGtfsTime(String timeStr) {
-    try {
-      final parts = timeStr.split(':');
-      if (parts.length < 3) return 0;
-      final h = int.parse(parts[0]);
-      final m = int.parse(parts[1]);
-      final s = int.parse(parts[2]);
-      return h * 3600 + m * 60 + s;
-    } catch (_) {
-      return 0;
-    }
   }
 }
 
