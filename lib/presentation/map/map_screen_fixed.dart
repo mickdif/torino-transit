@@ -20,6 +20,8 @@ import 'package:torino_transit/presentation/map/map_marker_widgets.dart';
 import 'package:torino_transit/presentation/map/nearby_lines_sheet.dart';
 import 'package:torino_transit/presentation/map/line_variant_sheet.dart';
 import 'package:torino_transit/presentation/map/line_filters_sheet.dart';
+import 'package:torino_transit/data/gtfs/route_variant_repository.dart';
+import 'package:torino_transit/data/gtfs/stop_repository.dart';
 import 'package:drift/drift.dart' as drift;
 
 // Small value object used when projecting a LatLng onto a polyline.
@@ -701,154 +703,15 @@ class _MapScreenFixedState extends State<MapScreenFixed> {
 
     for (final rt in _routes) {
       final routeId = rt.id as String;
-      final tripsForRoute = await (_db.select(
-        _db.trips,
-      )..where((t) => t.routeId.equals(routeId))).get();
-
-      // Build a mapping: serviceId -> shapeId -> list of trips (so we can create a variant per shape/direction)
-      final Map<String, Map<String, List<dynamic>>> serviceShapeMap = {};
-      for (final tr in tripsForRoute) {
-        final serviceId = (tr.serviceId ?? '').toString();
-        final shapeId = (tr.shapeId ?? '').toString();
-        serviceShapeMap.putIfAbsent(serviceId, () => {});
-        serviceShapeMap[serviceId]!.putIfAbsent(shapeId, () => []).add(tr);
+      final variants = await buildVariantsForRoute(
+        _db,
+        rt,
+        serviceCalendar: _serviceCalendar,
+        today: today,
+      );
+      for (final v in variants) {
+        _variantsByKey[v.key] = v;
       }
-
-      final variants = <RouteVariant>[];
-
-      for (final serviceEntry in serviceShapeMap.entries) {
-        final serviceId = serviceEntry.key;
-        final shapeMap = serviceEntry.value;
-        final serviceLabel = serviceId.isEmpty
-            ? 'default'
-            : (_serviceCalendar?.labelFor(serviceId) ??
-                  _friendlyServiceLabel(serviceId));
-        final isServiceActive = serviceId.isEmpty
-            ? true
-            : (_serviceCalendar?.isActive(serviceId, today) ?? true);
-
-        for (final shapeEntry in shapeMap.entries) {
-          final shapeId = shapeEntry.key;
-          final tripsList = shapeEntry.value;
-          final key = '$routeId|$serviceId|$shapeId';
-
-          final baseLabel = serviceId.isEmpty
-              ? rt.shortName
-              : '${rt.shortName} - $serviceLabel';
-          int shapeCount = 1;
-
-          // Direction shown to the rider: prefer the trip headsign (short,
-          // already what's printed on the vehicle) over the start→end stop
-          // names, which can be misleading on long/curvy lines and degrade
-          // to a raw shape id when nothing else is available.
-          String directionLabel = '';
-          bool isLandmark = false;
-          if (tripsList.isNotEmpty) {
-            try {
-              final sampleTrip = tripsList.first;
-              final headsign = (sampleTrip.headsign as String?)?.trim();
-              String? endStopName;
-              String? endStopDesc;
-              final tripId = sampleTrip.id as String;
-              final stopTimes =
-                  await (_db.select(_db.stopTimes)
-                        ..where((st) => st.tripId.equals(tripId))
-                        ..orderBy([
-                          (st) =>
-                              drift.OrderingTerm(expression: st.stopSequence),
-                        ]))
-                      .get();
-              if (stopTimes.isNotEmpty) {
-                final endStopId = stopTimes.last.stopId;
-                final endStop = await (_db.select(
-                  _db.stops,
-                )..where((s) => s.id.equals(endStopId))).getSingleOrNull();
-                endStopName = endStop?.name;
-                endStopDesc = endStop?.desc;
-              }
-              directionLabel = (headsign != null && headsign.isNotEmpty)
-                  ? headsign
-                  : (endStopName ??
-                        (shapeId.isNotEmpty ? 'tracciato $shapeId' : ''));
-              isLandmark = _matchesLandmarkKeyword([
-                headsign,
-                endStopName,
-                endStopDesc,
-              ]);
-            } catch (e) {
-              if (shapeId.isNotEmpty) directionLabel = 'tracciato $shapeId';
-            }
-          } else if (shapeId.isNotEmpty) {
-            directionLabel = 'tracciato $shapeId';
-          }
-
-          final label = directionLabel.isNotEmpty
-              ? (serviceId.isEmpty
-                    ? directionLabel
-                    : '$directionLabel · $serviceLabel')
-              : baseLabel;
-
-          // Earliest/latest departure across this variant's trips — lets the
-          // "in servizio ora" filter tell apart a line that's active today
-          // (per the calendar) from one that's actually running at this hour.
-          int? firstDepartureSecs;
-          int? lastDepartureSecs;
-          if (tripsList.isNotEmpty) {
-            try {
-              final tripIds = tripsList.map((t) => t.id as String).toList();
-              final placeholders = List.filled(tripIds.length, '?').join(',');
-              final row = await _db
-                  .customSelect(
-                    'SELECT MIN(departure_time) AS min_t, MAX(departure_time) AS max_t '
-                    'FROM stop_times WHERE trip_id IN ($placeholders)',
-                    variables: tripIds
-                        .map((id) => drift.Variable.withString(id))
-                        .toList(),
-                  )
-                  .getSingleOrNull();
-              final minT = row?.read<String?>('min_t');
-              final maxT = row?.read<String?>('max_t');
-              if (minT != null) firstDepartureSecs = parseGtfsTime(minT);
-              if (maxT != null) lastDepartureSecs = parseGtfsTime(maxT);
-            } catch (_) {
-              // Leave null — treated as "always running" rather than filtered out.
-            }
-          }
-
-          final v = RouteVariant(
-            key: key,
-            routeId: routeId,
-            serviceId: serviceId.isEmpty ? null : serviceId,
-            shapeId: shapeId.isEmpty ? null : shapeId,
-            shapeCount: shapeCount,
-            label: label,
-            activeToday: isServiceActive && tripsList.isNotEmpty,
-            firstDepartureSecs: firstDepartureSecs,
-            lastDepartureSecs: lastDepartureSecs,
-            isLandmark: isLandmark,
-          );
-          variants.add(v);
-          _variantsByKey[key] = v;
-        }
-      }
-
-      // If route had no trips at all, still add a default variant
-      if (variants.isEmpty) {
-        final key = '$routeId||';
-        final label = '${rt.shortName}';
-        final v = RouteVariant(
-          key: key,
-          routeId: routeId,
-          serviceId: null,
-          shapeId: null,
-          shapeCount: 0,
-          label: label,
-          activeToday: true,
-        );
-        variants.add(v);
-        _variantsByKey[key] = v;
-      }
-
       _routeVariants[routeId] = variants;
     }
 
@@ -1840,43 +1703,21 @@ class _MapScreenFixedState extends State<MapScreenFixed> {
     }
 
     try {
-      final tripIds = <String>{};
-      for (final key in _selectedVariantKeys) {
-        final v = _variantsByKey[key];
-        if (v == null) continue;
-        final tripsQuery = _db.select(_db.trips);
-        final trips =
-            await (tripsQuery..where((t) {
-                  drift.Expression<bool> expr = t.routeId.equals(v.routeId);
-                  if (v.serviceId != null && v.serviceId!.isNotEmpty)
-                    expr = expr & t.serviceId.equals(v.serviceId!);
-                  if (v.shapeId != null && v.shapeId!.isNotEmpty)
-                    expr = expr & t.shapeId.equals(v.shapeId!);
-                  return expr;
-                }))
-                .get();
-        for (final t in trips) {
-          tripIds.add(t.id);
-        }
-      }
+      final selectedVariants = _selectedVariantKeys
+          .map((k) => _variantsByKey[k])
+          .whereType<RouteVariant>();
+      final tripIds = await tripIdsForVariants(_db, selectedVariants);
 
       if (tripIds.isEmpty) {
         if (mounted) setState(() {});
         return;
       }
 
-      final stopTimes = await (_db.select(
-        _db.stopTimes,
-      )..where((st) => st.tripId.isIn(tripIds.toList()))).get();
-      final stopIds = stopTimes.map((st) => st.stopId).toSet().toList();
-      if (stopIds.isEmpty) {
+      var stops = await stopsForTripIds(_db, tripIds);
+      if (stops.isEmpty) {
         if (mounted) setState(() {});
         return;
       }
-
-      var stops = await (_db.select(
-        _db.stops,
-      )..where((s) => s.id.isIn(stopIds))).get();
 
       // If we can get visible bounds from the map, filter stops to the viewport
       try {
@@ -2003,68 +1844,36 @@ class _MapScreenFixedState extends State<MapScreenFixed> {
       // Query stops using a bounding box to avoid loading the entire table into memory.
       final sw = bounds.southWest;
       final ne = bounds.northEast;
-      final minLat = sw.latitude;
-      final maxLat = ne.latitude;
-      final minLon = sw.longitude;
-      final maxLon = ne.longitude;
 
       // If an active route filter is present (e.g. 'U' = urbano), only return
       // stops that are served by routes matching that filter. This keeps viewport
       // stops consistent with the route selector filter.
-      late final List<dynamic> result;
-      if (_activeRouteFilter == 'ALL') {
-        result = await _db
-            .customSelect(
-              'SELECT id, code, name, lat, lon FROM stops WHERE lat BETWEEN ? AND ? AND lon BETWEEN ? AND ?',
-              variables: [
-                drift.Variable.withReal(minLat),
-                drift.Variable.withReal(maxLat),
-                drift.Variable.withReal(minLon),
-                drift.Variable.withReal(maxLon),
-              ],
-            )
-            .get();
-      } else {
-        // Build a query that restricts stops to those referenced by trips/routes
-        // whose routes.agency_id matches the active filter.
-        List<drift.Variable> vars = [
-          drift.Variable.withReal(minLat),
-          drift.Variable.withReal(maxLat),
-          drift.Variable.withReal(minLon),
-          drift.Variable.withReal(maxLon),
-        ];
-        const subcondition = 'routes.agency_id = ?';
-        // Use withString for textual variables (withText isn't available on this Drift version).
-        vars.add(drift.Variable.withString(_activeRouteFilter));
-        final sql =
-            'SELECT id, code, name, lat, lon FROM stops WHERE lat BETWEEN ? AND ? AND lon BETWEEN ? AND ? AND id IN (SELECT DISTINCT stop_times.stop_id FROM stop_times JOIN trips ON trips.id = stop_times.trip_id JOIN routes ON routes.id = trips.route_id WHERE $subcondition)';
-        result = await _db.customSelect(sql, variables: vars).get();
-      }
+      final stops = await stopsInBoundingBox(
+        _db,
+        minLat: sw.latitude,
+        maxLat: ne.latitude,
+        minLon: sw.longitude,
+        maxLon: ne.longitude,
+        agencyFilter: _activeRouteFilter,
+      );
 
-      final markers = <Marker>[];
-      for (final row in result) {
-        final id = row.read<String>('id');
-        final code = row.read<String?>('code');
-        final name = row.read<String>('name');
-        final lat = row.read<double>('lat');
-        final lon = row.read<double>('lon');
-        markers.add(
+      final markers = <Marker>[
+        for (final stop in stops)
           buildStopMarker(
-            stopId: id,
-            stopCode: code,
-            stopName: name,
-            isMetro: _metroStopIds.contains(id),
-            lat: lat,
-            lon: lon,
-            pinColor: id == _highlightedSearchStopId
+            stopId: stop.id,
+            stopCode: stop.code,
+            stopName: stop.name,
+            isMetro: _metroStopIds.contains(stop.id),
+            lat: stop.lat,
+            lon: stop.lon,
+            pinColor: stop.id == _highlightedSearchStopId
                 ? Colors.red
                 : Colors.blueAccent,
-            onTap: () => _showStopOverview(id),
+            onTap: () => _showStopOverview(stop.id),
             showStopNames: _showStopNames,
             cleanStopName: cleanStopName,
           ),
-        );
-      }
+      ];
 
       _viewportStopMarkers = markers;
       if (mounted) setState(() {});
@@ -2340,55 +2149,6 @@ class _MapScreenFixedState extends State<MapScreenFixed> {
         onDepartureTap: (row) => _onDepartureTap(stop, row),
       ),
     );
-  }
-
-  String _friendlyServiceLabel(String? serviceId) {
-    final s = (serviceId ?? '').trim();
-    if (s.isEmpty) return 'default';
-    final low = s.toLowerCase();
-    if (low.contains('fest') ||
-        low.contains('sun') ||
-        low.contains('dom') ||
-        low.contains('holiday'))
-      return 'festivo';
-    if (low.contains('sat') || low.contains('sab')) return 'sabato';
-    if (low.contains('week') ||
-        low.contains('fer') ||
-        low.contains('wd') ||
-        low.contains('work') ||
-        low.contains('lavor'))
-      return 'feriale';
-    return serviceId!;
-  }
-
-  // Recognizable landmarks worth flagging in a variant's direction label —
-  // stations/hubs, metro stops, well-known neighborhoods/squares, and parks
-  // in general — so "→ Lingotto" reads as more than an arbitrary place name
-  // even to someone who doesn't already know Turin's stop names.
-  static const List<String> _landmarkKeywords = [
-    'STAZIONE',
-    'AUTOSTAZIONE',
-    'METRO',
-    'LINGOTTO',
-    'PARELLA',
-    'PARRELLA',
-    'POZZO STRADA',
-    'PIAZZA VITTORIO',
-    'SAN PAOLO',
-    'CROCETTA',
-    'SUPERGA',
-    'SASSI',
-    'SAN SALVARIO',
-    'PARCO',
-  ];
-
-  bool _matchesLandmarkKeyword(List<String?> texts) {
-    final combined = texts
-        .where((t) => t != null && t.isNotEmpty)
-        .join(' ')
-        .toUpperCase();
-    if (combined.isEmpty) return false;
-    return _landmarkKeywords.any((kw) => combined.contains(kw));
   }
 
   // Whether a variant is active on an arbitrary date — unlike RouteVariant's
