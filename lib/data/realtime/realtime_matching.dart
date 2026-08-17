@@ -158,6 +158,16 @@ DateTime? estimateArrivalFromTripUpdate({
 /// Returns null when the geometry can't place the vehicle on the shape, or
 /// when the result is implausible (already passed, or more than 3 hours out —
 /// usually a sign the vehicle was matched to the wrong shape).
+///
+/// NOT currently called by the app — suspended, not deleted. It assumes the
+/// vehicle is physically following its published static shape, which breaks
+/// down under an active detour: confirmed live against a real GTT service
+/// alert, where a vehicle that had already passed a stop (on its detoured
+/// path) was shown as still approaching, because its real GPS position
+/// still projected somewhere onto the un-detoured static shape. The product
+/// decision is that an arrival time should only ever come from GTT's own
+/// prediction (or the plain schedule), never from our own extrapolation. A
+/// future schedule+delay-based estimate may be worth revisiting instead.
 DateTime? estimateArrivalFromVehiclePosition({
   required GtfsRealtimeVehiclePosition vehicle,
   required List<LatLng> shapePoints,

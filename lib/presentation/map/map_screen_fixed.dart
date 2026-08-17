@@ -2095,13 +2095,22 @@ class _MapScreenFixedState extends State<MapScreenFixed> {
               routeId: routeId,
               startTime: tripStartTime,
             );
-      final estimated = await _estimateRealtimeArrival(
-        stop: stop,
-        stopTime: st,
-        trip: trip,
-        vehicle: vehicle,
-        tripUpdate: tripUpdate,
-      );
+      // Realtime estimate comes only from GTT's own TripUpdate prediction —
+      // no geometric extrapolation from the vehicle's raw GPS position. That
+      // fallback assumed the vehicle was following its published static
+      // shape, which breaks down under an active detour (confirmed live:
+      // it showed an already-passed vehicle as still approaching during a
+      // real GTT service alert). Suspended, not deleted — a future,
+      // schedule+delay-based estimate is worth revisiting.
+      final estimated = tripUpdate == null
+          ? null
+          : estimateArrivalFromTripUpdate(
+              tripUpdate: tripUpdate,
+              stopSequence: st.stopSequence,
+              stopId: st.stopId,
+              scheduledDepartureTime: st.departureTime,
+              now: now,
+            );
       rows.add(
         DepartureRow(
           stopTime: st,
@@ -2666,59 +2675,6 @@ class _MapScreenFixedState extends State<MapScreenFixed> {
   // Prefer the feed's own prediction for this stop; fall back to extrapolating
   // from the vehicle's position along the trip's shape (which needs a DB read,
   // hence the async wrapper around two otherwise-pure estimators).
-  Future<DateTime?> _estimateRealtimeArrival({
-    required dynamic stop,
-    required StopTime stopTime,
-    required dynamic trip,
-    required GtfsRealtimeVehiclePosition? vehicle,
-    required GtfsRealtimeTripUpdate? tripUpdate,
-  }) async {
-    if (trip == null) return null;
-    final now = DateTime.now();
-
-    if (tripUpdate != null) {
-      final fromUpdate = estimateArrivalFromTripUpdate(
-        tripUpdate: tripUpdate,
-        stopSequence: stopTime.stopSequence,
-        stopId: stopTime.stopId,
-        scheduledDepartureTime: stopTime.departureTime,
-        now: now,
-      );
-      if (fromUpdate != null) return fromUpdate;
-    }
-
-    if (vehicle == null) return null;
-    final shapeId = trip.shapeId as String?;
-    if (shapeId == null || shapeId.isEmpty) return null;
-    final shapePoints = await _shapePointsForShapeId(shapeId);
-    if (shapePoints == null) return null;
-
-    final stopLat = (stop.lat as num?)?.toDouble();
-    final stopLon = (stop.lon as num?)?.toDouble();
-    if (stopLat == null || stopLon == null) return null;
-
-    return estimateArrivalFromVehiclePosition(
-      vehicle: vehicle,
-      shapePoints: shapePoints,
-      stopPoint: LatLng(stopLat, stopLon),
-      now: now,
-    );
-  }
-
-  Future<List<LatLng>?> _shapePointsForShapeId(String shapeId) async {
-    final cached = _shapePointsCache[shapeId];
-    if (cached != null && cached.isNotEmpty) return cached;
-    final rows =
-        await (_db.select(_db.shapePoints)
-              ..where((s) => s.shapeId.equals(shapeId))
-              ..orderBy([(s) => drift.OrderingTerm(expression: s.sequence)]))
-            .get();
-    if (rows.isEmpty) return null;
-    final points = rows.map((s) => LatLng(s.lat, s.lon)).toList();
-    _shapePointsCache[shapeId] = points;
-    return points;
-  }
-
   // Geometry helpers: project a point onto a polyline and extract sublists between
   // two projected positions. These are simple, fast approximations suitable for
   // route geometries within a city.

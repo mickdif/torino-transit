@@ -56,4 +56,38 @@ void main() {
     expect(vehicle.bearing, closeTo(90.0, 0.001));
     expect(vehicle.speedMps, closeTo(10.0, 0.001));
   });
+
+  test('treats a (0, 0) position as absent, not a real fix', () {
+    final now =
+        DateTime.utc(2026, 7, 29, 8, 0, 0).millisecondsSinceEpoch ~/ 1000;
+    final feed = gtfsrt.FeedMessage(
+      header: gtfsrt.FeedHeader(
+        gtfsRealtimeVersion: '2.0',
+        timestamp: Int64(now),
+      ),
+      entity: [
+        gtfsrt.FeedEntity(
+          id: 'e1',
+          vehicle: gtfsrt.VehiclePosition(
+            trip: gtfsrt.TripDescriptor(tripId: 'T1', routeId: 'R1'),
+            position: gtfsrt.Position(
+              latitude: 0.0,
+              longitude: 0.0,
+              bearing: 90.0,
+              speed: 10.0,
+            ),
+          ),
+        ),
+      ],
+    );
+
+    final snapshot = parseGtfsRealtimeSnapshot(
+      Uint8List.fromList(feed.writeToBuffer()),
+    );
+    final vehicle = snapshot.vehicles.single;
+    expect(vehicle.latitude, isNull);
+    expect(vehicle.longitude, isNull);
+    expect(vehicle.bearing, isNull);
+    expect(vehicle.speedMps, isNull);
+  });
 }

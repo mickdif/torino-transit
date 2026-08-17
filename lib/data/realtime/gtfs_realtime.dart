@@ -40,6 +40,14 @@ GtfsRealtimeSnapshot parseGtfsRealtimeSnapshot(Uint8List decoded) {
   for (final entity in message.entity) {
     if (entity.hasVehicle()) {
       final vehicle = entity.vehicle;
+      // (0, 0) — "null island" — is a common GTFS-RT sentinel for "no GPS
+      // fix yet" rather than a real position; treat it as absent like any
+      // other missing field, so it doesn't produce a phantom marker or feed
+      // bogus distances into the ETA/bearing geometry.
+      final hasUsablePosition =
+          vehicle.hasPosition() &&
+          !(vehicle.position.latitude == 0.0 &&
+              vehicle.position.longitude == 0.0);
       vehicles.add(
         GtfsRealtimeVehiclePosition(
           entityId: entity.id,
@@ -61,12 +69,12 @@ GtfsRealtimeSnapshot parseGtfsRealtimeSnapshot(Uint8List decoded) {
           currentStopSequence: vehicle.hasCurrentStopSequence()
               ? vehicle.currentStopSequence
               : null,
-          latitude: vehicle.hasPosition() ? vehicle.position.latitude : null,
-          longitude: vehicle.hasPosition() ? vehicle.position.longitude : null,
-          bearing: vehicle.hasPosition() && vehicle.position.hasBearing()
+          latitude: hasUsablePosition ? vehicle.position.latitude : null,
+          longitude: hasUsablePosition ? vehicle.position.longitude : null,
+          bearing: hasUsablePosition && vehicle.position.hasBearing()
               ? vehicle.position.bearing
               : null,
-          speedMps: vehicle.hasPosition() && vehicle.position.hasSpeed()
+          speedMps: hasUsablePosition && vehicle.position.hasSpeed()
               ? vehicle.position.speed
               : null,
           currentStatus: vehicle.hasCurrentStatus()
