@@ -1,0 +1,137 @@
+# Piano: web app Torino Transit con backend minimo
+
+Stato: **pianificazione**. Nessun codice scritto.
+
+## 1. Obiettivo e vincoli
+
+- Web app per la rete GTT di Torino: mappa, fermate, arrivi (programmati e real-time), preferiti.
+- Backend ridotto al minimo: un solo proxy per i dati real-time, perché il browser non può leggerli direttamente (CORS).
+- Hosting gratuito o quasi, senza server né database da gestire.
+- Non usare API di GTTTools (tools.gtt.cx / repo ornato-t/GTTTools).
+
+## 1b. Roadmap
+
+- **v1:** mappa, linee, orari programmati. Solo dati statici, nessun proxy.
+- **v2:** tabelloni delle stazioni dei treni. Fonte da definire (vedi decisioni aperte).
+- **v3:** real-time: arrivi per fermata (Mato) e ritardi (trip update). Introduce il Worker proxy.
+- **v4:** posizione dei mezzi in tempo reale sulla mappa (feed `vehicle_position`).
+
+## 2. Fonti dati
+
+| Dato | Fonte | Note |
+|---|---|---|
+| Statico (fermate, linee, orari, tracciati) | GTFS `gtt_gtfs.zip` (AperTO / gtt.to.it) | Circa 64 MB per `stop_times.txt`. Licenza CC BY 4.0 dichiarata da AperTO. |
+| Real-time posizione mezzi | GTT GTFS-RT `https://percorsieorari.gtt.to.it/das_gtfsrt/vehicle_position.aspx` | Protobuf, **senza header CORS**. Licenza GTT: uso non commerciale, attribuzione, revocabile. |
+| Real-time aggiornamenti corse | GTT GTFS-RT `trip_update.aspx` | Stesse condizioni del feed precedente. |
+| Arrivi per fermata | Mato GraphQL `https://plan.muoversiatorino.it/otp/routers/mato/index/graphql` | **Non documentato**, nessun SLA. Accetta POST con CORS per qualsiasi origin. |
+
+Il feed `alerts.aspx` esiste ma non è necessario per la v1.
+
+## 3. Architettura
+
+```
+Browser (SPA statica)
+  ├─ dati statici GTFS preprocessati (JSON) ──► CDN statica (Cloudflare Pages)
+  └─ real-time ──► Cloudflare Worker (proxy + cache)
+                      ├─ GTT GTFS-RT (vehicle_position, trip_update)
+                      └─ Mato GraphQL (arrivi per fermata)
+```
+
+### Componenti e costi stimati
+
+| Componente | Scelta | Costo |
+|---|---|---|
+| Frontend statico | Cloudflare Pages | 0 € (verificare limiti piano gratuito) |
+| Proxy real-time | Cloudflare Worker | 0 € nel piano gratuito (verificare limiti) |
+| Build dati | GitHub Actions, job settimanale | 0 € (repo pubblico o minuti inclusi) |
+| Dominio | opzionale | circa 10 €/anno |
+
+Hosting scelto: **Cloudflare** (Pages + Workers). Vercel Hobby sarebbe compatibile con la licenza solo per uso personale e non commerciale, e Vercel può disattivare il progetto senza preavviso (termini §4).
+
+## 4. Scelte tecniche
+
+- **Frontend:** SPA JavaScript leggera (Vite + Svelte o React), mappa MapLibre o Leaflet.
+  Flutter Web scartato per la v1: il progetto attuale usa `dart:io`, SQLite nativo e `path_provider`, che andrebbero riscritti; il bundle Flutter Web è pesante per il mobile.
+- **Dati statici preprocessati:** uno script in CI genera JSON separati:
+  - `stops.json`, `routes.json`, tracciati (`shapes`) semplificati;
+  - orari aggregati per fermata, caricati on demand, senza scaricare `stop_times` completo.
+  Base possibile: `tools/import_gtfs_sqlite.py` del repo.
+- **Proxy Worker, cache breve (15–30 s):**
+  - `/api/vehicles` legge il feed `vehicle_position.aspx` e lo restituisce in binario con header CORS; la decodifica protobuf avviene nel browser.
+  - `/api/arrivals/:stop` esegue la POST a Mato e restituisce JSON. La query è quella già in `lib/data/mato/mato_arrivals_service.dart` del progetto Flutter.
+  - CORS limitato all'origin del sito. Timeout e risposta 503 in caso di errore a monte.
+  - Nessun dato personale salvato, nessun log delle posizioni degli utenti.
+
+### Stack deciso (per implementazione)
+
+| Ambito | Scelta | Licenza |
+|---|---|---|
+| Frontend | Svelte + Vite, TypeScript | MIT |
+| Mappa | MapLibre GL JS, tile OpenFreeMap (attribuzione OSM) | BSD-3 / ODbL dati |
+| Proxy | Worker Cloudflare con Hono, TypeScript | MIT |
+| Decodifica GTFS-RT | `gtfs-realtime-bindings` | Apache-2.0 |
+| Pipeline dati | Python, base `tools/import_gtfs_sqlite.py` | open source |
+| Test | Vitest (unit), Playwright (E2E) | MIT / Apache-2.0 |
+| Hosting | Cloudflare Pages + Workers, piano gratuito | servizio proprietario |
+| Struttura | monorepo: `web/`, `worker/`, `pipeline/`, `docs/` | — |
+
+Preferenza generale: componenti open source. Cloudflare è l'unica eccezione, scelta per il piano gratuito; il proxy con Hono resta migrabile su un VPS.
+
+## 5. Fasi
+
+**Fase 0 – Prerequisiti**
+- Sistemare il repo Flutter: `lib/`, `android/` e `assets/` sono cancellati dal disco ma presenti nell'indice git (status `AD`). Decidere come ripristinarli prima di riusare codice.
+- Chiarire la licenza: valutare una richiesta a GTT per uso pubblico e CORS prima del lancio.
+
+**Fase 1 – Pipeline dati (CI)**
+- Script Python che scarica il GTFS e genera i JSON.
+- Controlli di validità: conteggio fermate e linee, dimensione dei file.
+- Workflow GitHub Actions settimanale che pubblica gli artefatti.
+
+**Fase 2 – Worker proxy**
+- Endpoint `/api/vehicles` e `/api/arrivals/:stop`, cache, timeout, gestione errori.
+- Test locali con `wrangler dev`.
+
+**Fase 3 – Frontend (per versione)**
+- v1: mappa con fermate e tracciati; ricerca fermata per codice o nome; orari programmati per fermata e linea; geolocalizzazione (solo HTTPS, quindi su Pages).
+- v2: tabelloni delle stazioni dei treni.
+- v3: arrivi real-time con indicazione dei ritardi, appoggiati al Worker.
+- v4: posizione dei mezzi sulla mappa. Polling ogni 15–20 s, filtro per area visibile, percorso dallo `shape_id` del viaggio, bus e tram da `routes.txt`. Interpolazione opzionale.
+- Trasversale: preferiti in `localStorage`; PWA opzionale per installazione su iOS.
+
+**Fase 4 – Deploy**
+- Pages collegato al repo con build automatica.
+- Worker deployato da CI con `wrangler`.
+- Dominio personalizzato e HTTPS.
+
+**Fase 5 – Test e monitoraggio**
+- Unit test per parsing GTFS-RT, parsing arrivi Mato, formattazione orari.
+- Test manuali su Safari iOS e Chrome Android.
+- Uptime check gratuito sull'endpoint del Worker.
+- Controllo della dimensione del bundle.
+
+**Fase 6 – Lancio e manutenzione**
+- Aggiornamento settimanale dei dati statici.
+- Monitoraggio di eventuali cambi negli endpoint Mato e GTT (non documentati).
+
+## 6. Rischi
+
+| Rischio | Impatto | Mitigazione |
+|---|---|---|
+| Licenza GTT e uso pubblico del real-time | Blocco del feed, problemi legali | Contatto preventivo a GTT; proxy disattivabile |
+| Mato non documentato | Arrivi non disponibili | Fallback su orari programmati; messaggio chiaro |
+| Limiti del piano gratuito | Costi o throttling | Verificare i limiti prima del lancio; cache |
+| Dati statici obsoleti | Orari errati | Workflow settimanale monitorato |
+| Repo Flutter incoerente | Perdita di codice di riferimento | Fase 0 prima di qualsiasi riuso |
+| Richieste Worker (100k/giorno nel piano gratuito) | Blocco oltre circa 15–20 utenti con polling costante (v4) | Cache del CDN senza invocare il Worker, da verificare con Cache Rule su dominio custom; eventuale piano a pagamento |
+| CPU Worker (10 ms nel piano gratuito) | Errore 1102 sui picchi | Decodifica misurata circa 0,15 ms a regime; test a freddo prima di v3; piano a pagamento come fallback |
+| Feed GTT-RT vecchio o fermo | Posizioni errate | Mostrare l'età del dato, nascondere i veicoli oltre soglia |
+
+## 7. Decisioni aperte
+
+1. Frontend: confermare SPA JavaScript invece di Flutter Web (ancora da confermare).
+2. Fonte dati per i tabelloni treni (v2): verificare API pubbliche e termini di utilizzo.
+3. Licenza: preparare una bozza di richiesta a GTT, oppure procedere come progetto personale non pubblico?
+4. Repo Flutter: come gestire i file mancanti su disco (ripristino da indice git o altro).
+
+Decisioni prese: hosting Cloudflare; scope per versioni come da roadmap (posizione mezzi in v4); framework Svelte; mappa MapLibre con OpenFreeMap; TypeScript; monorepo; ripristino dei file Flutter dall'indice git (completato).

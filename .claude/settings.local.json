@@ -1,0 +1,27 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(xcrun simctl *)",
+      "Bash(flutter devices *)",
+      "Bash(flutter run *)",
+      "Bash(xargs ls -la)",
+      "Bash(grep -n \"^                    \\),$\\\\|Expanded\\(\\\\|Builder\\(\\\\|ListView.builder\\\\|^                      \\),$\" /Users/michelelorenzodifede/torino_transit/lib/presentation/map/map_screen_fixed.dart)",
+      "Bash(dart analyze *)",
+      "Bash(dart format *)",
+      "Bash(grep -n \"bounds\\\\|class MapController\\\\|camera\" /Users/michelelorenzodifede/.pub-cache/hosted/pub.dev/flutter_map-5.0.0/lib/src/map/controller.dart)",
+      "Bash(git checkout *)",
+      "Bash(git commit -m ' *)",
+      "Bash(dart run *)",
+      "Bash(flutter test *)",
+      "Bash(npm run *)",
+      "Bash(flutter analyze *)",
+      "Bash(cat /tmp/uof_server.log)",
+      "Bash(curl -s http://localhost:8000/api/categories)",
+      "Bash(git merge feature/stop-code-badges --no-ff -m ' *)",
+      "Bash(git add *)",
+      "Bash(git merge feature/line-grid-picker --no-ff -m ' *)",
+      "Bash(echo \"started pid $!\")",
+      "mcp__mcp-registry__search_mcp_registry"
+    ]
+  }
+}
