@@ -27,6 +27,12 @@ Stato: **pianificazione**. Nessun codice scritto.
 
 Il feed `alerts.aspx` esiste ma non è necessario per la v1.
 
+> **Nota di verifica (17/12/2026)**
+> - **Mato CORS:** verificato. Il preflight `OPTIONS` e il `POST` rispondono con `Access-Control-Allow-Origin` per l'origin di test `https://example.pages.dev` (l'header riflette l'origin). Non è ancora verificato per tutte le origin: va ricontrollato con il dominio reale. Se confermato, la v3 può chiamare Mato dal browser e il Worker per `/api/arrivals` diventa facoltativo.
+> - **Mato dati:** la query di `lib/data/mato/mato_arrivals_service.dart` per la palina 867 (MARSIGLI) risponde 200 con partenze, linee e destinazioni. In quel momento `realtime` era `false` su tutte le partenze: il real-time non è sempre disponibile, quindi serve il fallback sugli orari programmati. Il comportamento per palina inesistente non è ancora verificato.
+> - **Licenza GTT (stato):** non ancora verificata. Il testo dei termini non è stato trovato (`gtt.to.it/cms/open-data` restituisce 404). Decisione: si procede con la richiesta a GTT prima del lancio pubblico. Prima della v3 serve il link ai termini ufficiali per confermare che un sito pubblico con proxy sia compatibile.
+> - **Progetto:** open source e senza scopo di lucro; l'intenzione è pubblicarlo. Il feed real-time è revocabile.
+
 ## 3. Architettura
 
 ```
@@ -80,7 +86,7 @@ Preferenza generale: componenti open source. Cloudflare è l'unica eccezione, sc
 ## 5. Fasi
 
 **Fase 0 – Prerequisiti**
-- Sistemare il repo Flutter: `lib/`, `android/` e `assets/` sono cancellati dal disco ma presenti nell'indice git (status `AD`). Decidere come ripristinarli prima di riusare codice.
+- ~~Sistemare il repo Flutter~~: **completato**. `lib/`, `android/` e `assets/` sono presenti e `git status` è pulito.
 - Chiarire la licenza: valutare una richiesta a GTT per uso pubblico e CORS prima del lancio.
 
 **Fase 1 – Pipeline dati (CI)**
@@ -135,3 +141,4 @@ Preferenza generale: componenti open source. Cloudflare è l'unica eccezione, sc
 4. Repo Flutter: come gestire i file mancanti su disco (ripristino da indice git o altro).
 
 Decisioni prese: hosting Cloudflare; scope per versioni come da roadmap (posizione mezzi in v4); framework Svelte; mappa MapLibre con OpenFreeMap; TypeScript; monorepo; ripristino dei file Flutter dall'indice git (completato).
+Decisioni pipeline (17/12/2026): la webapp non scarica mai il GTFS, lo fa solo la CI. La CI controlla settimanalmente lo zip ufficiale con richiesta condizionale (ETag) e ricostruisce i JSON solo se cambia `feed_version` in `feed_info.txt`, perché l'ETag cambia anche senza variazioni dei dati. Artefatti generati in CI e deployati su Pages, senza commit nel repo. `gtt_gtfs/` è rimossa dal tracking git e ignorata; `assets/gtfs/` resta perché la app Flutter la usa.

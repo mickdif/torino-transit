@@ -1,0 +1,58 @@
+name: GTFS pipeline
+
+on:
+  schedule:
+    - cron: '17 3 * * 1'  # ogni lunedì
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Restore ultima feed_version pubblicata
+        uses: actions/cache/restore@v4
+        with:
+          path: .gtfs-state
+          key: gtfs-state-${{ github.run_id }}
+          restore-keys: |
+            gtfs-state-
+
+      - name: Test della pipeline
+        run: python -m unittest discover -s pipeline/tests
+
+      - name: Build dei dati (solo se la feed_version è cambiata)
+        id: build
+        run: |
+          PREV=""
+          if [ -f .gtfs-state/feed_version.txt ]; then PREV=$(cat .gtfs-state/feed_version.txt); fi
+          python pipeline/build_data.py --previous-version "$PREV"
+
+      - name: Salva feed_version
+        if: steps.build.outputs.changed == 'true'
+        run: |
+          mkdir -p .gtfs-state
+          echo "${{ steps.build.outputs.feed_version }}" > .gtfs-state/feed_version.txt
+
+      - name: Salva stato in cache
+        if: steps.build.outputs.changed == 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: .gtfs-state
+          key: gtfs-state-${{ github.run_id }}
+
+      - name: Upload dei dati generati
+        if: steps.build.outputs.changed == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: gtfs-data-${{ steps.build.outputs.feed_version }}
+          path: pipeline/out
+          retention-days: 30

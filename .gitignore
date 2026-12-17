@@ -48,3 +48,9 @@ app.*.map.json
 # Local dev artifacts
 flutter_run_output.txt
 dev_transit.sqlite
+
+# GTFS di riferimento locale, non tracciato (la pipeline scarica lo zip ufficiale)
+gtt_gtfs/
+
+# Output generati dalla pipeline (pubblicati dalla CI, non versionati)
+pipeline/out/
