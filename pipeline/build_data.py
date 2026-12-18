@@ -139,6 +139,7 @@ def load_routes(feed_dir: Path) -> dict[str, dict]:
         row['route_id']: {
             'short': row.get('route_short_name', ''),
             'long': row.get('route_long_name', ''),
+            'agency': row.get('agency_id', ''),
             'color': row.get('route_color', ''),
             'type': int(row.get('route_type') or 3),
         }
