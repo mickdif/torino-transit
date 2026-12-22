@@ -15,8 +15,8 @@ export interface Route {
   type: number; // route_type GTFS: 0 tram, 1 metro, 3 bus
 }
 
-// [route_id, service_id, headsign, shape_id (null se assente)]
-export type Trip = [string, string, string, string | null];
+// [route_id, service_id, headsign, shape_id (null se assente), prima partenza, ultima partenza]
+export type Trip = [string, string, string, string | null, (number | null)?, (number | null)?];
 
 export interface Calendar {
   days: boolean[]; // indice 0 = lunedì

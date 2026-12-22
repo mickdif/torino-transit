@@ -1,6 +1,128 @@
+:root {
+  /* Colori del tema Material 3 dell'app Flutter (seed blu). */
+  --primary: #36618e;
+  --on-primary: #ffffff;
+  --primary-container: #d1e4ff;
+  --on-primary-container: #194975;
+  --surface: #f8f9ff;
+  --surface-low: #f2f3fa;
+  --surface-highest: #e1e2e8;
+  --on-surface: #191c20;
+  --on-surface-variant: #43474e;
+  --outline: #73777f;
+  --shadow: 0 2px 6px rgba(0, 0, 0, 0.3);
+}
+
 html,
-body,
-#app {
+body {
   margin: 0;
-  height: 100%;
+  padding: 0;
+  overscroll-behavior: none;
+}
+
+body {
+  font-family: Roboto, system-ui, sans-serif;
+  color: var(--on-surface);
+}
+
+button,
+input,
+select {
+  font: inherit;
+  color: inherit;
+}
+
+.icon-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 40px;
+  height: 40px;
+  flex-shrink: 0;
+  padding: 0;
+  border: none;
+  border-radius: 50%;
+  background: none;
+  cursor: pointer;
+}
+.icon-button:hover {
+  background: rgba(0, 0, 0, 0.06);
+}
+
+.fab {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  height: 40px;
+  min-width: 40px;
+  padding: 0;
+  border: none;
+  border-radius: 12px;
+  background: var(--primary-container);
+  color: var(--on-primary-container);
+  box-shadow: var(--shadow);
+  cursor: pointer;
+}
+.fab.extended {
+  height: 56px;
+  padding: 0 20px 0 16px;
+  border-radius: 16px;
+  font-weight: 500;
+}
+.fab.active {
+  background: var(--primary);
+  color: var(--on-primary);
+}
+
+.badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 36px;
+  height: 36px;
+  padding: 0 4px;
+  box-sizing: border-box;
+  border-radius: 18px;
+  color: #fff;
+  font-weight: 700;
+  font-size: 12px;
+  flex-shrink: 0;
+}
+.badge.small {
+  min-width: 28px;
+  height: 28px;
+  font-size: 11px;
+}
+
+.sheet-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.sheet-head h2 {
+  margin: 4px 0;
+  min-width: 0;
+  font-size: 1.3rem;
+  font-weight: 500;
+}
+
+.choices {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.choices button {
+  padding: 8px 14px;
+  border: 1px solid var(--outline);
+  border-radius: 8px;
+  background: none;
+  font-size: 0.9rem;
+  cursor: pointer;
+}
+.choices button.active {
+  border-color: var(--primary-container);
+  background: var(--primary-container);
+  color: var(--on-primary-container);
 }

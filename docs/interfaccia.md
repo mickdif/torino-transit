@@ -37,8 +37,15 @@ La web app deve riprodurre grafica e UX dell'app Flutter. In caso di dubbio fa f
 - Nomi fermata senza il prefisso "Fermata NNN - ".
 
 ## Differenze note della web app (22/12/2026)
-- Il menu a sinistra è nascosto dietro ☰.
-- Manca il selettore linee (griglia e varianti): "Linee e filtri" apre solo i filtri.
-- Manca "Linee vicino a te".
-- Filtro agenzia iniziale "Tutte"; pulsanti zoom nascosti di default.
-- Manca "solo in servizio ora".
+
+Ancora da fare:
+- "Linee vicino a te".
+- Fermate delle linee selezionate (sull'iPhone compaiono da zoom 15 anche senza "Fermate in vista").
+- Nomi stazione sui badge delle fermate metro.
+- Mezzi e orari in tempo reale (rimandati).
+
+Scelte diverse:
+- Il foglio "Linee" si ridimensiona trascinando la maniglia, non scorrendo il contenuto.
+- Nelle direzioni di una linea le voci con la stessa etichetta sono unite.
+- Le etichette delle direzioni usano la destinazione (non il capolinea) e "alcuni giorni" al posto del codice servizio.
+- Nessuna voce "Info database" (era di debug).

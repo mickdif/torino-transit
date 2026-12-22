@@ -8,6 +8,7 @@ Uso:
 
 Output in pipeline/out (o --out-dir):
   stops.json, routes.json, shapes.json, trips.json, calendar.json, manifest.json
+  trips.json: {trip_id: [route_id, service_id, headsign, shape_id, prima_partenza, ultima_partenza]}
   stops/<stop_id>.json  partenze della fermata: [[secondi_da_mezzanotte, trip_id], ...]
 """
 from __future__ import annotations
@@ -203,6 +204,16 @@ def group_departures(feed_dir: Path, trips: dict[str, dict]) -> tuple[dict[str, 
     return by_stop, stats
 
 
+def trip_time_spans(by_stop: dict[str, list]) -> dict[str, tuple[int, int]]:
+    """Prima e ultima partenza di ogni corsa, per il filtro "in servizio ora"."""
+    spans: dict[str, tuple[int, int]] = {}
+    for departures in by_stop.values():
+        for seconds, trip_id in departures:
+            first, last = spans.get(trip_id, (seconds, seconds))
+            spans[trip_id] = (min(first, seconds), max(last, seconds))
+    return spans
+
+
 def validate(stops, routes, trips, by_stop, stats: Stats, thresholds: Thresholds) -> None:
     errors: list[str] = []
     if len(stops) < thresholds.min_stops:
@@ -245,8 +256,9 @@ def write_outputs(out_dir: Path, stops, routes, trips, shapes, cal: Calendar, by
 
     write_json(out_dir / 'stops.json', sorted(stops.values(), key=lambda stop: stop['id']))
     write_json(out_dir / 'routes.json', routes)
+    spans = trip_time_spans(by_stop)
     write_json(out_dir / 'trips.json', {
-        trip_id: [trip['route'], trip['service'], trip['headsign'], trip['shape']]
+        trip_id: [trip['route'], trip['service'], trip['headsign'], trip['shape'], *spans.get(trip_id, (None, None))]
         for trip_id, trip in trips.items()
     })
     write_json(out_dir / 'shapes.json', shapes)

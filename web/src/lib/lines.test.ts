@@ -1,9 +1,13 @@
 import { describe, expect, it } from 'vitest';
 import type { Calendar, Route, Trip } from './gtfs';
 import {
-  activeVariants,
   agencies,
-  allVariants,
+  buildVariants,
+  compareShortName,
+  selectionState,
+  variantEntries,
+  variantMatchesDate,
+  type DateFilter,
   badgeColors,
   routeMatchesFilters,
   type LineFilters,
@@ -12,7 +16,6 @@ import {
   lineColor,
   NIGHT_FILL,
   searchLines,
-  variantsOfGroup,
   EXTRAURBANO_ORANGE,
   METRO_RED,
   OTHER_PURPLE,
@@ -64,32 +67,54 @@ describe('ricerca linee', () => {
   });
 });
 
-describe('varianti attive', () => {
+describe('varianti', () => {
   const calendar: Record<string, Calendar> = {
     feriale: { days: [true, true, true, true, true, false, false], start: '20260901', end: '20261231', added: [], removed: [] },
-    festivo: { days: [false, false, false, false, false, true, true], start: '20260901', end: '20261231', added: [], removed: [] },
+    festivo: { days: [false, false, false, false, false, false, true], start: '20260901', end: '20261231', added: [], removed: [] },
   };
   const trips: Record<string, Trip> = {
-    t1: ['27', 'feriale', 'A', 'shapeA'],
-    t2: ['27', 'feriale', 'A', 'shapeA'], // stesso tracciato: una sola variante
-    t3: ['27', 'festivo', 'B', 'shapeB'], // solo festivi
+    t1: ['27', 'feriale', 'STAZIONE', 'shapeA', 8 * 3600, 9 * 3600],
+    t2: ['27', 'feriale', 'STAZIONE', 'shapeA', 23 * 3600, 25 * 3600], // stessa variante
+    t3: ['27', 'festivo', 'B', 'shapeB', 8 * 3600, 9 * 3600],
     t4: ['27', 'feriale', 'C', null], // senza tracciato: escluso
   };
+  const tuesday: DateFilter = { mode: 'today', ymd: '20260908', weekdayIndex: 1, runningNow: false, nowSeconds: 0 };
+  const keys = (filter: DateFilter) =>
+    buildVariants(trips).filter((v) => variantMatchesDate(v, calendar, filter)).map((v) => v.key);
 
-  it('considera solo corse del giorno e tracciati presenti, senza duplicati', () => {
-    const variants = activeVariants(trips, calendar, '20260908', 1); // martedì
-    expect(variants.map((v) => v.key)).toEqual(['27|shapeA']);
+  it('unisce le corse per linea, servizio e tracciato', () => {
+    const variants = buildVariants(trips);
+    expect(variants).toHaveLength(2);
+    expect(variants[0]).toMatchObject({ first: 8 * 3600, last: 25 * 3600 });
   });
 
-  it('filtra le varianti per gruppo di linea', () => {
-    const groups = groupLines({ '27': route({ short: '27' }), '28': route({ short: '28' }) });
-    const variants = activeVariants(trips, calendar, '20260908', 1);
-    expect(variantsOfGroup(groups.find((g) => g.shortName === '27')!, variants)).toHaveLength(1);
-    expect(variantsOfGroup(groups.find((g) => g.shortName === '28')!, variants)).toHaveLength(0);
+  it('filtra per giorno, oppure mostra tutto', () => {
+    expect(keys(tuesday)).toEqual(['27|feriale|shapeA']);
+    expect(keys({ ...tuesday, mode: 'all' })).toHaveLength(2);
   });
 
-  it('"tutte le varianti" include anche i tracciati dei festivi', () => {
-    expect(allVariants(trips).map((v) => v.key).sort()).toEqual(['27|shapeA', '27|shapeB']);
+  it('"in servizio ora" considera anche gli orari oltre le 24', () => {
+    const running = { ...tuesday, runningNow: true };
+    expect(keys({ ...running, nowSeconds: 1800 })).toHaveLength(1); // 00:30
+    expect(keys({ ...running, nowSeconds: 5 * 3600 })).toHaveLength(0);
+  });
+
+  it('etichetta le direzioni con destinazione e tipo di giorno', () => {
+    const entries = variantEntries(buildVariants(trips), calendar);
+    expect(entries.map((e) => [e.label, e.landmark])).toEqual([
+      ['B · festivo', false],
+      ['STAZIONE · feriale', true],
+    ]);
+  });
+
+  it('distingue selezione completa, parziale e assente', () => {
+    expect(selectionState(['a', 'b'], new Set())).toBe('none');
+    expect(selectionState(['a', 'b'], new Set(['a']))).toBe('some');
+    expect(selectionState(['a', 'b'], new Set(['a', 'b']))).toBe('all');
+  });
+
+  it('ordina le linee per numero', () => {
+    expect(['10', 'N1', '2', '10N'].sort(compareShortName)).toEqual(['2', '10', '10N', 'N1']);
   });
 });
 

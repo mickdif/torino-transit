@@ -1,0 +1,87 @@
+// Disegno di linee e fermate sulla mappa.
+import { Marker, type GeoJSONSource, type Map as MapLibreMap } from 'maplibre-gl';
+import type { Dataset, Stop } from './gtfs';
+import { cleanStopName, lineColor, type Variant } from './lines';
+
+// Sotto questo zoom etichette delle linee e fermate restano nascoste, come nell'app Flutter.
+export const LABEL_ZOOM = 15;
+const MAX_STOP_MARKERS = 400;
+const STOP_PIN_COLOR = '#448AFF';
+const STOP_HIGHLIGHT_COLOR = '#F44336';
+
+export function addLineLayers(map: MapLibreMap) {
+  map.addSource('lines', { type: 'geojson', data: { type: 'FeatureCollection', features: [] } });
+  map.addLayer({
+    id: 'lines-path',
+    type: 'line',
+    source: 'lines',
+    paint: { 'line-color': ['get', 'color'], 'line-width': 4 },
+    layout: { 'line-cap': 'round', 'line-join': 'round' },
+  });
+  map.addLayer({
+    id: 'lines-label',
+    type: 'symbol',
+    source: 'lines',
+    minzoom: LABEL_ZOOM,
+    layout: {
+      'symbol-placement': 'line',
+      'symbol-spacing': 320,
+      'text-field': ['get', 'label'],
+      'text-font': ['Noto Sans Bold'],
+      'text-size': 12,
+      'text-allow-overlap': true,
+    },
+    paint: {
+      'text-color': '#ffffff',
+      'text-halo-color': ['get', 'color'],
+      'text-halo-width': 6,
+    },
+  });
+}
+
+export function drawLines(map: MapLibreMap, data: Dataset, variants: Variant[]) {
+  const source = map.getSource('lines') as GeoJSONSource | undefined;
+  if (!source) return;
+  // Più servizi condividono lo stesso tracciato: va disegnato una volta sola.
+  const unique = new Map(variants.map((v) => [`${v.routeId}|${v.shapeId}`, v]));
+  source.setData({
+    type: 'FeatureCollection',
+    features: [...unique.values()].flatMap((v) => {
+      const shape = data.shapes[v.shapeId];
+      const route = data.routes[v.routeId];
+      if (!shape || shape.length < 2) return [];
+      return [
+        {
+          type: 'Feature' as const,
+          properties: { color: lineColor(route), label: route?.short ?? '' },
+          geometry: { type: 'LineString' as const, coordinates: shape.map(([lat, lon]) => [lon, lat]) },
+        },
+      ];
+    }),
+  });
+}
+
+export interface StopMarkerOptions {
+  showNames: boolean;
+  highlightedId: string | null;
+  onSelect: (stop: Stop) => void;
+}
+
+// Badge delle fermate nell'area visibile.
+export function createStopMarkers(map: MapLibreMap, stops: Stop[], options: StopMarkerOptions): Marker[] {
+  const bounds = map.getBounds();
+  const markers: Marker[] = [];
+  for (const stop of stops) {
+    if (markers.length >= MAX_STOP_MARKERS) break;
+    if (!bounds.contains([stop.lon, stop.lat])) continue;
+    const el = document.createElement('button');
+    el.type = 'button';
+    el.className = 'stop-badge';
+    el.style.background = stop.id === options.highlightedId ? STOP_HIGHLIGHT_COLOR : STOP_PIN_COLOR;
+    el.textContent = options.showNames ? cleanStopName(stop.name) : stop.code;
+    el.title = cleanStopName(stop.name);
+    el.addEventListener('click', () => options.onSelect(stop));
+    markers.push(new Marker({ element: el }).setLngLat([stop.lon, stop.lat]).addTo(map));
+  }
+  return markers;
+}

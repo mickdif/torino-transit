@@ -1,0 +1,64 @@
+<script lang="ts">
+  import Icon, { type IconName } from './Icon.svelte';
+
+  // Pulsanti sempre visibili; il menu espanso aggiunge le etichette e le impostazioni.
+  let {
+    expanded,
+    showStops,
+    showZoomButtons,
+    onlines,
+    ontogglestops,
+    ontogglezoom,
+  }: {
+    expanded: boolean;
+    showStops: boolean;
+    showZoomButtons: boolean;
+    onlines: () => void;
+    ontogglestops: () => void;
+    ontogglezoom: () => void;
+  } = $props();
+</script>
+
+{#snippet button(icon: IconName, label: string, onclick: () => void, active: boolean | undefined)}
+  <button
+    type="button"
+    class="fab"
+    class:extended={expanded}
+    class:active
+    aria-pressed={active}
+    aria-label={label}
+    title={expanded ? undefined : label}
+    {onclick}
+  >
+    <Icon name={icon} />
+    {#if expanded}<span>{label}</span>{/if}
+  </button>
+{/snippet}
+
+<nav>
+  {@render button('bus', 'Linee', onlines, undefined)}
+  {@render button('place', 'Fermate in vista', ontogglestops, showStops)}
+  {#if expanded}
+    <p>Impostazioni</p>
+    {@render button('zoomIn', 'Pulsanti zoom', ontogglezoom, showZoomButtons)}
+  {/if}
+</nav>
+
+<style>
+  nav {
+    position: absolute;
+    top: 12px;
+    left: 12px;
+    z-index: 3;
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 8px;
+  }
+  p {
+    margin: 8px 0 0 4px;
+    font-size: 0.7rem;
+    font-weight: 700;
+    color: var(--on-surface-variant);
+  }
+</style>
