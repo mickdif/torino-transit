@@ -1,4 +1,4 @@
-import { serviceActiveOn, type Calendar, type Route, type Trip } from './gtfs';
+import { serviceActiveOn, shiftDay, type Calendar, type Route, type Trip } from './gtfs';
 
 // Colori Material usati dall'app Flutter (route_style.dart).
 export const METRO_RED = '#F44336';
@@ -139,11 +139,11 @@ export interface DateFilter {
   nowSeconds: number;
 }
 
-// Una corsa è prevista adesso; il secondo confronto copre gli orari oltre le 24:00.
-export function isRunningAt(variant: Variant, nowSeconds: number): boolean {
+// La variante ha una corsa in questo momento del suo giorno di servizio.
+function isRunningAt(variant: Variant, seconds: number): boolean {
   const { first, last } = variant;
   if (first === null || last === null) return true;
-  return [nowSeconds, nowSeconds + 86400].some((s) => s >= first && s <= last);
+  return seconds >= first && seconds <= last;
 }
 
 export function variantMatchesDate(
@@ -152,9 +152,15 @@ export function variantMatchesDate(
   filter: DateFilter,
 ): boolean {
   if (filter.mode === 'all') return true;
-  if (!serviceActiveOn(calendar[variant.serviceId], filter.ymd, filter.weekdayIndex)) return false;
-  if (filter.mode === 'today' && filter.runningNow) return isRunningAt(variant, filter.nowSeconds);
-  return true;
+  const service = calendar[variant.serviceId];
+  const today = serviceActiveOn(service, filter.ymd, filter.weekdayIndex);
+  if (filter.mode !== 'today' || !filter.runningNow) return today;
+  if (today && isRunningAt(variant, filter.nowSeconds)) return true;
+  // Dopo mezzanotte può essere in corso il servizio di ieri (orari oltre le 24:00).
+  const yesterday = shiftDay(filter.ymd, -1);
+  return (
+    serviceActiveOn(service, yesterday.ymd, yesterday.weekdayIndex) && isRunningAt(variant, filter.nowSeconds + 86400)
+  );
 }
 
 export function serviceLabel(calendar: Calendar | undefined): string {

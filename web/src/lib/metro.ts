@@ -1,5 +1,5 @@
 // Tabellone delle stazioni metro: prossime partenze per direzione.
-import { formatSeconds, serviceActiveOn, torinoDay, type Dataset, type Departure } from './gtfs';
+import { formatSeconds, serviceActiveOn, shiftDay, torinoDay, type Dataset, type Departure } from './gtfs';
 import { cleanStopName } from './lines';
 
 type MetroData = Pick<Dataset, 'trips' | 'routes' | 'calendar'>;
@@ -20,11 +20,6 @@ export function isMetroOnly(departures: Departure[], data: MetroData): boolean {
 
 export function stationName(stopName: string): string {
   return cleanStopName(stopName).replace(/^metro\s+/i, '');
-}
-
-function shiftDay(ymd: string, days: number): { ymd: string; weekdayIndex: number } {
-  const date = new Date(Date.UTC(Number(ymd.slice(0, 4)), Number(ymd.slice(4, 6)) - 1, Number(ymd.slice(6, 8)) + days));
-  return { ymd: date.toISOString().slice(0, 10).replaceAll('-', ''), weekdayIndex: (date.getUTCDay() + 6) % 7 };
 }
 
 export function metroBoard(

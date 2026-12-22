@@ -8,6 +8,7 @@
     showZoomButtons,
     onlines,
     ontogglestops,
+    onnearby,
     ontogglezoom,
   }: {
     expanded: boolean;
@@ -15,6 +16,7 @@
     showZoomButtons: boolean;
     onlines: () => void;
     ontogglestops: () => void;
+    onnearby: () => void;
     ontogglezoom: () => void;
   } = $props();
 </script>
@@ -38,6 +40,7 @@
 <nav>
   {@render button('bus', 'Linee', onlines, undefined)}
   {@render button('place', 'Fermate in vista', ontogglestops, showStops)}
+  {@render button('nearMe', 'Linee vicino a te', onnearby, undefined)}
   {#if expanded}
     <p>Impostazioni</p>
     {@render button('zoomIn', 'Pulsanti zoom', ontogglezoom, showZoomButtons)}

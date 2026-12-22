@@ -99,6 +99,12 @@ describe('varianti', () => {
     expect(keys({ ...running, nowSeconds: 5 * 3600 })).toHaveLength(0);
   });
 
+  it('dopo mezzanotte guarda il servizio del giorno prima', () => {
+    const saturday = { ...tuesday, ymd: '20260912', weekdayIndex: 5, runningNow: true };
+    expect(keys({ ...saturday, nowSeconds: 1800 })).toEqual(['27|feriale|shapeA']); // servizio di venerdì
+    expect(keys({ ...saturday, nowSeconds: 8 * 3600 })).toHaveLength(0); // di sabato non circola
+  });
+
   it('etichetta le direzioni con destinazione e tipo di giorno', () => {
     const entries = variantEntries(buildVariants(trips), calendar);
     expect(entries.map((e) => [e.label, e.landmark])).toEqual([

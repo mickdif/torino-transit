@@ -85,20 +85,45 @@ export function torinoDay(now: Date): { ymd: string; weekdayIndex: number } {
   return { ymd: `${year}${month}${day}`, weekdayIndex: (jsWeekday + 6) % 7 };
 }
 
+// Data spostata di `days` giorni rispetto a YYYYMMDD.
+export function shiftDay(ymd: string, days: number): { ymd: string; weekdayIndex: number } {
+  const date = new Date(Date.UTC(Number(ymd.slice(0, 4)), Number(ymd.slice(4, 6)) - 1, Number(ymd.slice(6, 8)) + days));
+  return { ymd: date.toISOString().slice(0, 10).replaceAll('-', ''), weekdayIndex: (date.getUTCDay() + 6) % 7 };
+}
+
+// Corse di ieri ancora utili dopo mezzanotte: dalle 23:55 del giorno di servizio in poi.
+const CARRY_OVER_FROM = 86400 - 5 * 60;
+
+// Partenze riferite alla mezzanotte di oggi, comprese quelle del servizio di ieri
+// (che hanno orari oltre le 24:00 e quindi qui diventano le prime ore di oggi).
+export function activeDepartures(
+  departures: Departure[],
+  data: Pick<Dataset, 'trips' | 'calendar'>,
+  ymd: string,
+  weekdayIndex: number,
+): Departure[] {
+  const yesterday = shiftDay(ymd, -1);
+  const out: Departure[] = [];
+  for (const [seconds, trip] of departures) {
+    const info = data.trips[trip];
+    if (info === undefined) continue;
+    const calendar = data.calendar[info[1]];
+    if (serviceActiveOn(calendar, ymd, weekdayIndex)) out.push([seconds, trip]);
+    if (seconds >= CARRY_OVER_FROM && serviceActiveOn(calendar, yesterday.ymd, yesterday.weekdayIndex)) {
+      out.push([seconds - 86400, trip]);
+    }
+  }
+  return out.sort((a, b) => a[0] - b[0]);
+}
+
 export function departuresToday(
   departures: Departure[],
   data: Pick<Dataset, 'trips' | 'routes' | 'calendar'>,
   ymd: string,
   weekdayIndex: number,
 ): TodayDeparture[] {
-  return departures
-    .filter(([, trip]) => {
-      const info = data.trips[trip];
-      return info !== undefined && serviceActiveOn(data.calendar[info[1]], ymd, weekdayIndex);
-    })
-    .map(([seconds, trip]) => {
-      const [routeId, , headsign] = data.trips[trip];
-      return { time: formatSeconds(seconds), seconds, route: data.routes[routeId], headsign };
-    })
-    .sort((a, b) => a.seconds - b.seconds);
+  return activeDepartures(departures, data, ymd, weekdayIndex).map(([seconds, trip]) => {
+    const [routeId, , headsign] = data.trips[trip];
+    return { time: formatSeconds((seconds + 86400) % 86400), seconds, route: data.routes[routeId], headsign };
+  });
 }

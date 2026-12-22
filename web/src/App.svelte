@@ -5,14 +5,15 @@
   import Icon from './components/Icon.svelte';
   import LineFilters from './components/LineFilters.svelte';
   import LinePicker, { type PickerLine } from './components/LinePicker.svelte';
+  import NearbySheet from './components/NearbySheet.svelte';
   import SideMenu from './components/SideMenu.svelte';
   import StopSheet from './components/StopSheet.svelte';
   import TopBar from './components/TopBar.svelte';
   import VariantSheet from './components/VariantSheet.svelte';
-  import { loadDataset } from './lib/data';
+  import { loadDataset, loadJson } from './lib/data';
   import { torinoSecondsOfDay } from './lib/departures';
   import { defaultFilters, filtersChanged, type FilterState } from './lib/filters';
-  import { torinoDay, type Dataset, type Stop } from './lib/gtfs';
+  import { torinoDay, type Dataset, type Departure, type Stop } from './lib/gtfs';
   import {
     agencies,
     buildVariants,
@@ -24,6 +25,7 @@
     type LineGroup,
     type Variant,
   } from './lib/lines';
+  import { NEARBY_RADIUS, nearbyEntries, nearbyStops, type NearbyEntry } from './lib/nearby';
   import { addLineLayers, createStopMarkers, drawLines, LABEL_ZOOM } from './lib/mapLayers';
 
   const STYLE_URL = 'https://tiles.openfreemap.org/styles/liberty';
@@ -53,6 +55,8 @@
   let showPicker = $state(false);
   let showFilters = $state(false);
   let variantGroup = $state.raw<LineGroup | null>(null);
+  let nearby = $state.raw<NearbyEntry[] | null>(null);
+  let locating = false;
 
   const variants = $derived(data ? buildVariants(data.trips) : []);
   const groups = $derived(data ? groupLines(data.routes) : []);
@@ -173,10 +177,60 @@
   }
 
   let noticeTimer: ReturnType<typeof setTimeout> | undefined;
-  function showNotice(message: string) {
+  function showNotice(message: string, duration = 4000) {
     notice = message;
     clearTimeout(noticeTimer);
-    noticeTimer = setTimeout(() => (notice = null), 4000);
+    noticeTimer = setTimeout(() => (notice = null), duration);
+  }
+
+  function currentPosition(): Promise<GeolocationPosition> {
+    return new Promise((resolve, reject) =>
+      navigator.geolocation.getCurrentPosition(resolve, reject, { enableHighAccuracy: true, timeout: 15000 }),
+    );
+  }
+
+  // Centra la mappa sull'utente ed elenca le linee in servizio ora nei dintorni.
+  async function showNearby() {
+    if (!data || !map || locating) return;
+    if (!window.isSecureContext || !navigator.geolocation) {
+      showNotice('La posizione è disponibile solo su una connessione sicura (HTTPS)');
+      return;
+    }
+    locating = true;
+    showNotice('Ricerca della posizione…', 20000);
+    try {
+      const { latitude, longitude } = (await currentPosition()).coords;
+      notice = null;
+      map.flyTo({ center: [longitude, latitude], zoom: Math.max(map.getZoom(), LABEL_ZOOM) });
+      const found = nearbyStops(data.stops, latitude, longitude);
+      if (found.length === 0) {
+        showNotice(`Nessuna fermata entro ${NEARBY_RADIUS}m`);
+        return;
+      }
+      const stops = await Promise.all(
+        found.map(async (s) => ({
+          ...s,
+          // Le fermate senza partenze non hanno un file.
+          departures: await loadJson<{ departures: Departure[] }>(`stops/${s.stop.id}.json`).then(
+            (file) => file.departures,
+            () => [],
+          ),
+        })),
+      );
+      const now = new Date();
+      const running = dateFilter({ ...defaultFilters(now), runningNow: true }, now);
+      const entries = nearbyEntries(stops, data, groups, (g) => onDate(g, running).map((v) => v.key), {
+        ...torinoDay(now),
+        seconds: torinoSecondsOfDay(now),
+      });
+      if (entries.length === 0) showNotice(`Nessuna linea in servizio ora entro ${NEARBY_RADIUS}m`);
+      else nearby = entries;
+    } catch (e) {
+      const denied = (e as GeolocationPositionError).code === 1;
+      showNotice(denied ? 'Permesso di localizzazione negato' : 'Impossibile ottenere la posizione');
+    } finally {
+      locating = false;
+    }
   }
 
   function toggleStops() {
@@ -267,6 +321,7 @@
       {showZoomButtons}
       onlines={openPicker}
       ontogglestops={toggleStops}
+      onnearby={showNearby}
       ontogglezoom={() => (showZoomButtons = !showZoomButtons)}
     />
 
@@ -319,6 +374,22 @@
 
   {#if variantGroup}
     <VariantSheet group={variantGroup} {entries} {selected} onset={setVariants} onclose={() => (variantGroup = null)} />
+  {/if}
+
+  {#if nearby && data}
+    <NearbySheet
+      entries={nearby}
+      {data}
+      onshow={(keys) => {
+        setVariants(keys, true);
+        nearby = null;
+      }}
+      onstop={(stop) => {
+        nearby = null;
+        selectStop(stop);
+      }}
+      onclose={() => (nearby = null)}
+    />
   {/if}
 
   {#if selectedStop && data}

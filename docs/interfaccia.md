@@ -39,7 +39,6 @@ La web app deve riprodurre grafica e UX dell'app Flutter. In caso di dubbio fa f
 ## Differenze note della web app (22/12/2026)
 
 Ancora da fare:
-- "Linee vicino a te".
 - Fermate delle linee selezionate (sull'iPhone compaiono da zoom 15 anche senza "Fermate in vista").
 - Nomi stazione sui badge delle fermate metro.
 - Mezzi e orari in tempo reale (rimandati).

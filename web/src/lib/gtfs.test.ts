@@ -64,3 +64,19 @@ describe('departuresToday', () => {
     expect(result[0].route?.short).toBe('1');
   });
 });
+
+describe('dopo mezzanotte', () => {
+  it('include le corse del servizio di ieri, riportate a oggi', () => {
+    const data = {
+      trips: { notte: ['L1', 'feriale', 'CENTRO', 's1'] as Trip },
+      routes: {},
+      calendar: { feriale },
+    };
+    // Sabato 12: il feriale non circola, ma la corsa delle 24:30 di venerdì sì.
+    const saturday = departuresToday([[9 * 3600, 'notte'], [86400 - 120, 'notte'], [86400 + 1800, 'notte']], data, '20260912', 5);
+    expect(saturday.map((d) => [d.time, d.seconds])).toEqual([
+      ['23:58', -120],
+      ['00:30', 1800],
+    ]);
+  });
+});
