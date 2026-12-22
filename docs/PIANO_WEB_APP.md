@@ -1,10 +1,12 @@
 # Piano: web app Torino Transit con backend minimo
 
-Stato: **pianificazione**. Nessun codice scritto.
+Stato: **in sviluppo** (aggiornato il 22/12/2026). Pipeline dati pronta; web app v1 parziale.
+Interfaccia di riferimento: [interfaccia.md](interfaccia.md).
 
 ## 1. Obiettivo e vincoli
 
 - Web app per la rete GTT di Torino: mappa, fermate, arrivi (programmati e real-time), preferiti.
+- Grafica e UX uguali o molto simili all'app Flutter per iPhone; il real-time può essere posticipato.
 - Backend ridotto al minimo: un solo proxy per i dati real-time, perché il browser non può leggerli direttamente (CORS).
 - Hosting gratuito o quasi, senza server né database da gestire.
 - Non usare API di GTTTools (tools.gtt.cx / repo ornato-t/GTTTools).
@@ -29,7 +31,7 @@ Il feed `alerts.aspx` esiste ma non è necessario per la v1.
 
 > **Nota di verifica (17/12/2026)**
 > - **Mato CORS:** verificato. Il preflight `OPTIONS` e il `POST` rispondono con `Access-Control-Allow-Origin` per l'origin di test `https://example.pages.dev` (l'header riflette l'origin). Non è ancora verificato per tutte le origin: va ricontrollato con il dominio reale. Se confermato, la v3 può chiamare Mato dal browser e il Worker per `/api/arrivals` diventa facoltativo.
-> - **Mato dati:** la query di `lib/data/mato/mato_arrivals_service.dart` per la palina 867 (MARSIGLI) risponde 200 con partenze, linee e destinazioni. In quel momento `realtime` era `false` su tutte le partenze: il real-time non è sempre disponibile, quindi serve il fallback sugli orari programmati. Il comportamento per palina inesistente non è ancora verificato.
+> - **Mato dati:** la query di `flutter/lib/data/mato/mato_arrivals_service.dart` per la palina 867 (MARSIGLI) risponde 200 con partenze, linee e destinazioni. In quel momento `realtime` era `false` su tutte le partenze: il real-time non è sempre disponibile, quindi serve il fallback sugli orari programmati. Il comportamento per palina inesistente non è ancora verificato.
 > - **Licenza GTT (stato):** non ancora verificata. Il testo dei termini non è stato trovato (`gtt.to.it/cms/open-data` restituisce 404). Decisione: si procede con la richiesta a GTT prima del lancio pubblico. Prima della v3 serve il link ai termini ufficiali per confermare che un sito pubblico con proxy sia compatibile.
 > - **Progetto:** open source e senza scopo di lucro; l'intenzione è pubblicarlo. Il feed real-time è revocabile.
 
@@ -61,10 +63,10 @@ Hosting scelto: **Cloudflare** (Pages + Workers). Vercel Hobby sarebbe compatibi
 - **Dati statici preprocessati:** uno script in CI genera JSON separati:
   - `stops.json`, `routes.json`, tracciati (`shapes`) semplificati;
   - orari aggregati per fermata, caricati on demand, senza scaricare `stop_times` completo.
-  Base possibile: `tools/import_gtfs_sqlite.py` del repo.
+  Implementato in `pipeline/build_data.py`.
 - **Proxy Worker, cache breve (15–30 s):**
   - `/api/vehicles` legge il feed `vehicle_position.aspx` e lo restituisce in binario con header CORS; la decodifica protobuf avviene nel browser.
-  - `/api/arrivals/:stop` esegue la POST a Mato e restituisce JSON. La query è quella già in `lib/data/mato/mato_arrivals_service.dart` del progetto Flutter.
+  - `/api/arrivals/:stop` esegue la POST a Mato e restituisce JSON. La query è quella già in `flutter/lib/data/mato/mato_arrivals_service.dart`.
   - CORS limitato all'origin del sito. Timeout e risposta 503 in caso di errore a monte.
   - Nessun dato personale salvato, nessun log delle posizioni degli utenti.
 
@@ -76,17 +78,17 @@ Hosting scelto: **Cloudflare** (Pages + Workers). Vercel Hobby sarebbe compatibi
 | Mappa | MapLibre GL JS, tile OpenFreeMap (attribuzione OSM) | BSD-3 / ODbL dati |
 | Proxy | Worker Cloudflare con Hono, TypeScript | MIT |
 | Decodifica GTFS-RT | `gtfs-realtime-bindings` | Apache-2.0 |
-| Pipeline dati | Python, base `tools/import_gtfs_sqlite.py` | open source |
+| Pipeline dati | Python, `pipeline/build_data.py` | open source |
 | Test | Vitest (unit), Playwright (E2E) | MIT / Apache-2.0 |
 | Hosting | Cloudflare Pages + Workers, piano gratuito | servizio proprietario |
-| Struttura | monorepo: `web/`, `worker/`, `pipeline/`, `docs/` | — |
+| Struttura | monorepo: `web/`, `worker/` (futura), `pipeline/`, `docs/`, `flutter/` (riferimento) | — |
 
 Preferenza generale: componenti open source. Cloudflare è l'unica eccezione, scelta per il piano gratuito; il proxy con Hono resta migrabile su un VPS.
 
 ## 5. Fasi
 
 **Fase 0 – Prerequisiti**
-- ~~Sistemare il repo Flutter~~: **completato**. `lib/`, `android/` e `assets/` sono presenti e `git status` è pulito.
+- ~~Sistemare il repo Flutter~~: **completato**. l'app ora è in `flutter/`.
 - Chiarire la licenza: valutare una richiesta a GTT per uso pubblico e CORS prima del lancio.
 
 **Fase 1 – Pipeline dati (CI)**
@@ -135,10 +137,9 @@ Preferenza generale: componenti open source. Cloudflare è l'unica eccezione, sc
 
 ## 7. Decisioni aperte
 
-1. Frontend: confermare SPA JavaScript invece di Flutter Web (ancora da confermare).
+1. Repository remoto e deploy: la pipeline oggi non pubblica i dati.
 2. Fonte dati per i tabelloni treni (v2): verificare API pubbliche e termini di utilizzo.
 3. Licenza: preparare una bozza di richiesta a GTT, oppure procedere come progetto personale non pubblico?
-4. Repo Flutter: come gestire i file mancanti su disco (ripristino da indice git o altro).
 
 Decisioni prese: hosting Cloudflare; scope per versioni come da roadmap (posizione mezzi in v4); framework Svelte; mappa MapLibre con OpenFreeMap; TypeScript; monorepo; ripristino dei file Flutter dall'indice git (completato).
-Decisioni pipeline (17/12/2026): la webapp non scarica mai il GTFS, lo fa solo la CI. La CI controlla settimanalmente lo zip ufficiale con richiesta condizionale (ETag) e ricostruisce i JSON solo se cambia `feed_version` in `feed_info.txt`, perché l'ETag cambia anche senza variazioni dei dati. Artefatti generati in CI e deployati su Pages, senza commit nel repo. `gtt_gtfs/` è rimossa dal tracking git e ignorata; `assets/gtfs/` resta perché la app Flutter la usa.
+Decisioni pipeline (17/12/2026): la webapp non scarica mai il GTFS, lo fa solo la CI. La CI controlla settimanalmente lo zip ufficiale con richiesta condizionale (ETag) e ricostruisce i JSON solo se cambia `feed_version` in `feed_info.txt`, perché l'ETag cambia anche senza variazioni dei dati. Artefatti generati in CI e deployati su Pages, senza commit nel repo. `gtt_gtfs/` è rimossa dal tracking git e ignorata; `flutter/assets/gtfs/` resta perché la app Flutter la usa.

@@ -1,56 +1,19 @@
-# Miscellaneous
-GTTTools/
-*.class
-*.log
-*.pyc
-*.swp
+# Sistema ed editor
 .DS_Store
-.atom/
-.build/
-.buildlog/
-.history
-.svn/
-.swiftpm/
-migrate_working_dir/
-
-# IntelliJ related
-*.iml
-*.ipr
-*.iws
+*.swp
+*.log
 .idea/
+*.iml
 
-# The .vscode folder contains launch configuration and tasks you configure in
-# VS Code which you may wish to be included in version control, so this line
-# is commented out by default.
-#.vscode/
+# Impostazioni locali di Claude Code
+.claude/settings.local.json
 
-# Flutter/Dart/Pub related
-**/doc/api/
-**/ios/Flutter/.last_build_id
-.dart_tool/
-.flutter-plugins-dependencies
-.pub-cache/
-.pub/
-/build/
-/coverage/
+# Python
+__pycache__/
+*.pyc
 
-# Symbolication related
-app.*.symbols
-
-# Obfuscation related
-app.*.map.json
-
-# Android Studio will place build artifacts here
-/android/app/debug
-/android/app/profile
-/android/app/release
-
-# Local dev artifacts
-flutter_run_output.txt
-dev_transit.sqlite
-
-# GTFS di riferimento locale, non tracciato (la pipeline scarica lo zip ufficiale)
+# GTFS di riferimento locale (la pipeline scarica lo zip ufficiale)
 gtt_gtfs/
 
-# Output generati dalla pipeline (pubblicati dalla CI, non versionati)
+# Output della pipeline (generati, non versionati)
 pipeline/out/

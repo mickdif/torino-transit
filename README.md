@@ -1,17 +1,43 @@
-# torino_transit
+# Torino Transit
 
-A new Flutter project.
+Trasporto pubblico GTT di Torino: mappa, linee, fermate e orari.
+La priorità è la web app; l'app Flutter per iPhone è il riferimento per grafica e UX.
 
-## Getting Started
+## Cartelle
 
-This project is a starting point for a Flutter application.
+| Cartella | Contenuto |
+|---|---|
+| `web/` | Web app (Svelte + Vite + MapLibre) |
+| `pipeline/` | Script Python che genera i dati statici dal GTFS |
+| `flutter/` | App Flutter originale, solo come riferimento |
+| `docs/` | Piano, interfaccia di riferimento, note sul real-time |
 
-A few resources to get you started if this is your first Flutter project:
+`worker/` (proxy real-time) verrà creata quando servirà.
 
-- [Learn Flutter](https://docs.flutter.dev/get-started/learn-flutter)
-- [Write your first Flutter app](https://docs.flutter.dev/get-started/codelab)
-- [Flutter learning resources](https://docs.flutter.dev/reference/learning-resources)
+## Avvio
 
-For help getting started with Flutter development, view the
-[online documentation](https://docs.flutter.dev/), which offers tutorials,
-samples, guidance on mobile development, and a full API reference.
+Dalla radice del progetto, per generare i dati (senza `--input-dir` scarica lo zip ufficiale):
+
+```
+python pipeline/build_data.py
+```
+
+Poi, in `web/`:
+
+```
+npm install
+npm run dev
+```
+
+## Controlli
+
+```
+python -m unittest discover -s pipeline/tests
+```
+
+In `web/`: `npm test` e `npm run check`.
+
+## Storia del progetto
+
+Il branch `archivio/storia-luglio-agosto-2026` conserva lo sviluppo dell'app Flutter precedente
+al "restart commit", con i motivi delle scelte nei messaggi di commit. Non va eliminato.
