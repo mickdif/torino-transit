@@ -45,6 +45,8 @@ Ancora da fare:
 - Mezzi e orari in tempo reale (rimandati).
 
 Scelte diverse:
+- Le stazioni servite solo dalla metro hanno un tabellone (non presente sull'iPhone): un riquadro per direzione
+  con le prossime 3 partenze, aggiornato ogni 5 secondi.
 - Il foglio "Linee" si ridimensiona trascinando la maniglia, non scorrendo il contenuto.
 - Nelle direzioni di una linea le voci con la stessa etichetta sono unite.
 - Le etichette delle direzioni usano la destinazione (non il capolinea) e "alcuni giorni" al posto del codice servizio.

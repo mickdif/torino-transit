@@ -12,7 +12,9 @@
   import { departuresToday, torinoDay, type Dataset, type Departure, type Stop, type TodayDeparture } from '../lib/gtfs';
   import { badgeColors, cleanStopName, compareShortName } from '../lib/lines';
   import BottomSheet from './BottomSheet.svelte';
+  import { isMetroOnly, stationName } from '../lib/metro';
   import Icon from './Icon.svelte';
+  import MetroBoard from './MetroBoard.svelte';
 
   let {
     stop,
@@ -32,6 +34,8 @@
 
   let departures = $state<TodayDeparture[]>([]);
   let loading = $state(true);
+  // Valorizzato solo per le stazioni servite esclusivamente dalla metro.
+  let metroDepartures = $state.raw<Departure[] | null>(null);
   let error = $state<string | null>(null);
   let chronological = $state(false);
   let chronoShown = $state(15);
@@ -44,7 +48,8 @@
     try {
       const file = await loadJson<{ departures: Departure[] }>(`stops/${stop.id}.json`);
       const { ymd, weekdayIndex } = torinoDay(now);
-      departures = departuresToday(file.departures, data, ymd, weekdayIndex);
+      if (isMetroOnly(file.departures, data)) metroDepartures = file.departures;
+      else departures = departuresToday(file.departures, data, ymd, weekdayIndex);
     } catch (e) {
       error = e instanceof Error ? e.message : String(e);
     } finally {
@@ -61,19 +66,27 @@
 <BottomSheet label="Fermata" {onclose}>
   {#snippet header()}
     <div class="sheet-head">
-      <h2>{title}</h2>
+      {#if metroDepartures}
+        <h2><span class="metro">M1</span> {stationName(stop.name)}</h2>
+      {:else}
+        <h2>{title}</h2>
+      {/if}
       <button type="button" class="icon-button" onclick={onclose} aria-label="Chiudi"><Icon name="close" /></button>
     </div>
   {/snippet}
 
-  <div class="choices views" role="group" aria-label="Vista partenze">
-    <button type="button" class:active={!chronological} onclick={() => (chronological = false)}>Per linea</button>
-    <button type="button" class:active={chronological} onclick={() => (chronological = true)}>Cronologico</button>
-  </div>
+  {#if !metroDepartures}
+    <div class="choices views" role="group" aria-label="Vista partenze">
+      <button type="button" class:active={!chronological} onclick={() => (chronological = false)}>Per linea</button>
+      <button type="button" class:active={chronological} onclick={() => (chronological = true)}>Cronologico</button>
+    </div>
+  {/if}
   {#if loading}
     <p class="empty">Caricamento…</p>
   {:else if error}
     <p class="empty">Orari non disponibili: {error}. Chiudi la scheda e riprova.</p>
+  {:else if metroDepartures}
+    <MetroBoard departures={metroDepartures} {data} stopName={stop.name} />
   {:else if departures.length === 0}
     <p class="empty">Nessuna partenza programmata oggi.</p>
   {:else if chronological}
@@ -145,6 +158,14 @@
 {/snippet}
 
 <style>
+  .metro {
+    display: inline-block;
+    padding: 0 8px;
+    border-radius: 6px;
+    background: #f44336;
+    color: #fff;
+    font-weight: 700;
+  }
   .views {
     margin-bottom: 12px;
   }
