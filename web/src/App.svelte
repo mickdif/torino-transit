@@ -29,6 +29,8 @@
   const STYLE_URL = 'https://tiles.openfreemap.org/styles/liberty';
   const TORINO: [number, number] = [7.6869, 45.0703];
   const TORINO_ZOOM = 13;
+  // La licenza dei dati GTT richiede di citare la fonte.
+  const GTT_ATTRIBUTION = '<a href="https://www.gtt.to.it" target="_blank" rel="noopener">Orari © GTT</a> (CC BY 4.0)';
 
   let mapEl: HTMLDivElement;
   let map: MapLibreMap | undefined;
@@ -201,6 +203,7 @@
       center: TORINO,
       zoom: TORINO_ZOOM,
       maxZoom: 19,
+      attributionControl: { customAttribution: GTT_ATTRIBUTION },
     });
     map = instance;
     instance.on('zoom', () => (zoom = instance.getZoom()));
