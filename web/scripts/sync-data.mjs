@@ -1,5 +1,5 @@
 // Copia l'output della pipeline in public/data, così Vite lo serve in locale.
-// In produzione lo stesso contenuto arriva dagli artefatti della CI.
+// Anche in CI: il workflow genera pipeline/out prima della build.
 import { cp, rm, stat } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 

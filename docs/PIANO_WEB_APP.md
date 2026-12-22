@@ -94,7 +94,7 @@ Preferenza generale: componenti open source. Cloudflare è l'unica eccezione, sc
 **Fase 1 – Pipeline dati (CI)**
 - Script Python che scarica il GTFS e genera i JSON.
 - Controlli di validità: conteggio fermate e linee, dimensione dei file.
-- Workflow GitHub Actions settimanale che pubblica gli artefatti.
+- Workflow GitHub Actions che a ogni push su `web/v0` e ogni settimana genera i dati, costruisce il sito e lo pubblica su Cloudflare (la build su Cloudflare non riesce a scaricare da GTT).
 
 **Fase 2 – Worker proxy**
 - Endpoint `/api/vehicles` e `/api/arrivals/:stop`, cache, timeout, gestione errori.

@@ -1,5 +1,5 @@
-// Pubblicazione su Cloudflare Workers: solo file statici, generati dal comando di build
-//   python3 pipeline/build_data.py && cd web && npm ci && npm run build
+// Pubblicazione su Cloudflare Workers: solo file statici.
+// La build e il deploy li esegue GitHub Actions (.github/workflows/pipeline.yml).
 {
   "name": "torino-transit",
   "compatibility_date": "2026-12-22",
