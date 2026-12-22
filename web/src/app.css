@@ -64,10 +64,9 @@ select {
   box-shadow: var(--shadow);
   cursor: pointer;
 }
+/* Con l'etichetta il pulsante si allarga ma resta alto uguale. */
 .fab.extended {
-  height: 56px;
-  padding: 0 20px 0 16px;
-  border-radius: 16px;
+  padding: 0 16px 0 10px;
   font-weight: 500;
 }
 .fab.active {

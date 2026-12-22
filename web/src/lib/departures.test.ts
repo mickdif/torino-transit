@@ -1,27 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import type { TodayDeparture } from './gtfs';
-import { etaPhrase, groupByLine, lineSummary, minutesUntilLabel, pickDisplayRows } from './departures';
+import { etaPhrase, groupByLine, lineSummary, minutesUntilLabel, upcomingDepartures } from './departures';
 
 const row = (seconds: number, short = '30', headsign = 'Centro'): TodayDeparture => ({
   time: '',
   seconds,
   route: { short, long: '', agency: 'U', color: '', type: 3 },
   headsign,
-});
-
-describe('pickDisplayRows', () => {
-  it('riempie con le corse passate più vicine quando le future non bastano', () => {
-    const now = 10 * 3600;
-    const rows = [row(9 * 3600), row(9.5 * 3600), row(now + 600)];
-    const picked = pickDisplayRows(rows, now, 3);
-    expect(picked.map((r) => r.seconds)).toEqual([9 * 3600, 9.5 * 3600, now + 600]);
-  });
-
-  it('mostra solo le future quando ce ne sono abbastanza', () => {
-    const now = 10 * 3600;
-    const rows = [row(now - 3600), row(now + 60), row(now + 600), row(now + 1200), row(now + 1800)];
-    expect(pickDisplayRows(rows, now, 3).map((r) => r.seconds)).toEqual([now + 60, now + 600, now + 1200]);
-  });
 });
 
 describe('minutesUntilLabel', () => {
@@ -58,5 +43,17 @@ describe('groupByLine', () => {
     const groups = groupByLine([row(100, '30'), row(200, '3006'), row(300, '30')]);
     expect([...groups.keys()]).toEqual(['30', '3006']);
     expect(groups.get('30')).toHaveLength(2);
+  });
+});
+
+describe('upcomingDepartures', () => {
+  it('parte da adesso, non da mezzanotte', () => {
+    const rows = [0, 8 * 3600, 14 * 3600 - 120, 15 * 3600].map((seconds) => ({
+      seconds,
+      time: '',
+      route: undefined,
+      headsign: '',
+    }));
+    expect(upcomingDepartures(rows, 14 * 3600).map((d) => d.seconds)).toEqual([14 * 3600 - 120, 15 * 3600]);
   });
 });

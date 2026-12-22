@@ -7,18 +7,9 @@ export function isPast(seconds: number, nowSeconds: number): boolean {
   return seconds < nowSeconds - PAST_TOLERANCE_SECONDS;
 }
 
-// Fino a `count` righe centrate su "adesso": prima le future, poi le passate più vicine.
-export function pickDisplayRows(
-  sorted: TodayDeparture[],
-  nowSeconds: number,
-  count = 3,
-): TodayDeparture[] {
-  const future = sorted.filter((d) => !isPast(d.seconds, nowSeconds));
-  const past = sorted.filter((d) => isPast(d.seconds, nowSeconds));
-  if (future.length >= count) return future.slice(0, count);
-  const needed = count - future.length;
-  const fromPast = past.length > needed ? past.slice(past.length - needed) : past;
-  return [...fromPast, ...future];
+// Corse attuali e prossime, per la vista cronologica.
+export function upcomingDepartures(sorted: TodayDeparture[], nowSeconds: number): TodayDeparture[] {
+  return sorted.filter((d) => !isPast(d.seconds, nowSeconds));
 }
 
 // "tra 3 min"; vuoto oltre 99 minuti, dove l'orario dell'istante è più utile.

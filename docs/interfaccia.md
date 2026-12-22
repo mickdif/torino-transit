@@ -44,6 +44,8 @@ Ancora da fare:
 - Mezzi e orari in tempo reale (rimandati).
 
 Scelte diverse:
+- Negli orari di una fermata, in entrambe le viste, compaiono solo le corse attuali e prossime: niente corse
+  passate (l'iPhone le mostra in grigio).
 - Le stazioni servite solo dalla metro hanno un tabellone (non presente sull'iPhone): un riquadro per direzione
   con le prossime 3 partenze, aggiornato ogni 5 secondi.
 - Il foglio "Linee" si ridimensiona trascinando la maniglia, non scorrendo il contenuto.

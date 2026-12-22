@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import { loadStopDepartures } from '../lib/data';
-  import { groupByLine, isPast, lineSummary, minutesUntilLabel, pickDisplayRows } from '../lib/departures';
+  import { groupByLine, lineSummary, minutesUntilLabel, upcomingDepartures } from '../lib/departures';
   import { departuresToday, type Dataset, type Departure, type Stop, type TodayDeparture } from '../lib/gtfs';
   import { cleanStopName, compareShortName, lineColor } from '../lib/lines';
   import BottomSheet from './BottomSheet.svelte';
@@ -36,6 +36,7 @@
   let chronoShown = $state(15);
   // Linee espanse nella vista per linea, con quante corse mostrano (assente = chiusa).
   let openLines = $state<Record<string, number>>({});
+  const upcoming = $derived(upcomingDepartures(departures, nowSeconds));
   const groups = $derived([...groupByLine(departures)].sort(([a], [b]) => compareShortName(a, b)));
   const surfaceTitle = $derived(`${cleanStopName(stop.name)}${stop.code ? ` · ${stop.code}` : ''}`);
 
@@ -85,14 +86,16 @@
   {:else if departures.length === 0}
     <p class="empty">Nessuna partenza programmata oggi.</p>
   {:else if chronological}
-    {#each departures.slice(0, chronoShown) as d, i (i)}
+    {#each upcoming.slice(0, chronoShown) as d, i (i)}
       {@render departureRow(d, true)}
+    {:else}
+      <p class="empty">Nessun'altra partenza oggi.</p>
     {/each}
-    {#if chronoShown < departures.length}
+    {#if chronoShown < upcoming.length}
       <button
         type="button"
         class="more"
-        onclick={() => (chronoShown = Math.min(chronoShown + 10, departures.length))}
+        onclick={() => (chronoShown = Math.min(chronoShown + 10, upcoming.length))}
       >
         Mostra altre corse
       </button>
@@ -101,6 +104,7 @@
     {#each groups as [short, rows] (short)}
       {@const summary = lineSummary(rows, nowSeconds)}
       {@const shown = openLines[short]}
+      {@const next = upcomingDepartures(rows, nowSeconds)}
       <div class="line-group">
         <div class="line-head">
           <button type="button" class="line-toggle" onclick={() => toggleLine(short)} aria-expanded={shown !== undefined}>
@@ -115,11 +119,13 @@
           </button>
         </div>
         {#if shown !== undefined}
-          {#each shown >= rows.length ? rows : pickDisplayRows(rows, nowSeconds, shown) as d, i (i)}
+          {#each next.slice(0, shown) as d, i (i)}
             {@render departureRow(d, false)}
+          {:else}
+            <p class="empty">Nessun'altra partenza oggi.</p>
           {/each}
-          {#if shown < rows.length}
-            <button type="button" class="more" onclick={() => (openLines[short] = Math.min(shown + 5, rows.length))}>
+          {#if shown < next.length}
+            <button type="button" class="more" onclick={() => (openLines[short] = shown + 5)}>
               Mostra altre corse
             </button>
           {/if}
@@ -130,13 +136,12 @@
 </BottomSheet>
 
 {#snippet departureRow(d: TodayDeparture, withBadge: boolean)}
-  {@const past = isPast(d.seconds, nowSeconds)}
-  <div class="dep" class:past>
+  <div class="dep">
     {#if withBadge}
       <LineBadge route={d.route} label={d.route?.short ?? '?'} small />
     {/if}
     <span class="dep-time">{d.time}</span>
-    <span class="dep-when">{past ? 'Corsa passata' : minutesUntilLabel(d.seconds, nowSeconds)}</span>
+    <span class="dep-when">{minutesUntilLabel(d.seconds, nowSeconds)}</span>
     <span class="dep-head">{d.headsign ? `→ ${d.headsign}` : ''}</span>
     <span class="dep-src" role="img" aria-label="Orario da programma"><Icon name="schedule" size={14} /></span>
   </div>
@@ -208,23 +213,14 @@
     font-size: 0.9rem;
     border-bottom: 1px solid #f5f5f5;
   }
-  .dep.past {
-    color: #9e9e9e;
-  }
   .dep-time {
     font-variant-numeric: tabular-nums;
     font-weight: 600;
-  }
-  .dep.past .dep-time {
-    color: #9e9e9e;
   }
   .dep-when {
     color: var(--primary);
     font-size: 0.8rem;
     white-space: nowrap;
-  }
-  .dep.past .dep-when {
-    color: #9e9e9e;
   }
   .dep-head {
     flex: 1;
