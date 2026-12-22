@@ -1,0 +1,28 @@
+# Prova temporanea: quali servizi rispondono ai server di GitHub?
+name: Prova connessione
+
+on:
+  push:
+    branches: [prova/connessione]
+
+permissions:
+  contents: read
+
+jobs:
+  prova:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Prova i servizi
+        run: |
+          try() {
+            name=$1; shift
+            result=$(curl -s -o /dev/null --connect-timeout 20 --max-time 90 -w 'HTTP %{http_code}, %{size_download} byte, %{time_total}s' "$@")
+            code=$?
+            echo "$name: $result (curl $code)" | tee -a esito.txt
+          }
+          try "GTFS zip (gtt.to.it)" https://www.gtt.to.it/open_data/gtt_gtfs.zip
+          try "Sito GTT" https://www.gtt.to.it/cms/
+          try "percorsieorari (GTFS-RT)" https://percorsieorari.gtt.to.it/das_gtfsrt/vehicle_position.aspx
+          try "Mato" -X POST -H 'Content-Type: application/json' -d '{"query":"{routes{gtfsId}}"}' https://plan.muoversiatorino.it/otp/routers/mato/index/graphql
+          try "aperTO" http://aperto.comune.torino.it/dataset/feed-gtfs-trasporti-gtt
+          echo "::notice title=Esito::$(sed ':a;N;$!ba;s/\n/%0A/g' esito.txt)"
