@@ -1,0 +1,9 @@
+// Pubblicazione su Cloudflare Workers: solo file statici, generati dal comando di build
+//   python3 pipeline/build_data.py && cd web && npm ci && npm run build
+{
+  "name": "torino-transit",
+  "compatibility_date": "2026-12-22",
+  "assets": {
+    "directory": "./web/dist"
+  }
+}
