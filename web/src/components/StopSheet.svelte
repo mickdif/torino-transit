@@ -66,15 +66,14 @@
     </div>
   {/snippet}
 
-  {#if error}
-    <p class="empty">Errore: {error}</p>
-  {/if}
   <div class="choices views" role="group" aria-label="Vista partenze">
     <button type="button" class:active={!chronological} onclick={() => (chronological = false)}>Per linea</button>
     <button type="button" class:active={chronological} onclick={() => (chronological = true)}>Cronologico</button>
   </div>
   {#if loading}
     <p class="empty">Caricamento…</p>
+  {:else if error}
+    <p class="empty">Orari non disponibili: {error}. Chiudi la scheda e riprova.</p>
   {:else if departures.length === 0}
     <p class="empty">Nessuna partenza programmata oggi.</p>
   {:else if chronological}
