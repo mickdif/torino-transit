@@ -16,8 +16,8 @@ jobs:
         run: |
           try() {
             name=$1; shift
-            result=$(curl -s -o /dev/null --connect-timeout 20 --max-time 90 -w 'HTTP %{http_code}, %{size_download} byte, %{time_total}s' "$@")
-            code=$?
+            code=0  # una connessione fallita non deve fermare le altre prove
+            result=$(curl -s -o /dev/null --connect-timeout 20 --max-time 90 -w 'HTTP %{http_code}, %{size_download} byte, %{time_total}s' "$@") || code=$?
             echo "$name: $result (curl $code)" | tee -a esito.txt
           }
           try "GTFS zip (gtt.to.it)" https://www.gtt.to.it/open_data/gtt_gtfs.zip
