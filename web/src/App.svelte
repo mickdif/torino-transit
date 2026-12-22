@@ -27,6 +27,14 @@
     type LineGroup,
     type Variant,
   } from './lib/lines';
+  import {
+    groupByLine,
+    isPast,
+    lineSummary,
+    minutesUntilLabel,
+    pickDisplayRows,
+    torinoSecondsOfDay,
+  } from './lib/departures';
 
   const STYLE_URL = 'https://tiles.openfreemap.org/styles/liberty';
   const TORINO: [number, number] = [7.6869, 45.0703];
@@ -65,10 +73,17 @@
   let pickedDate = $state(isoFromYmd(torinoDay(new Date()).ymd));
   let highlightedStopId = $state<string | null>(null);
 
-  // Pannello partenze: segnaposto, verrà sostituito dalla scheda fermata (punto 5).
+  // Scheda fermata: "adesso" è fissato all'apertura, come in Flutter.
   let selectedStop = $state<Stop | null>(null);
   let departures = $state<TodayDeparture[]>([]);
   let loadingDepartures = $state(false);
+  let stopNow = $state(new Date());
+  let stopChronological = $state(false);
+  let stopChronoShown = $state(15);
+  // Linee espanse nella vista per linea, con quante corse mostrano (assente = chiusa).
+  let stopOpenLines = $state<Record<string, number>>({});
+  const stopNowSeconds = $derived(torinoSecondsOfDay(stopNow));
+  const stopGroups = $derived([...groupByLine(departures)]);
 
   const allLineGroups = $derived(data ? groupLines(data.routes) : []);
   const visibleRoutes = $derived.by(() => {
@@ -276,9 +291,33 @@
     highlightedStopId = stop.id;
     showStops = true;
     selectedStop = stop;
+    stopNow = new Date();
+    stopChronoShown = 15;
+    stopOpenLines = {};
     map?.flyTo({ center: [stop.lon, stop.lat], zoom: Math.max(map.getZoom(), LABEL_ZOOM + 1) });
     refreshStopMarkers();
     await loadDepartures(stop);
+  }
+
+  function closeStop() {
+    selectedStop = null;
+  }
+
+  function toggleStopLine(short: string) {
+    if (stopOpenLines[short] !== undefined) {
+      const next = { ...stopOpenLines };
+      delete next[short];
+      stopOpenLines = next;
+    } else {
+      stopOpenLines = { ...stopOpenLines, [short]: 3 };
+    }
+  }
+
+  // "Vedi linea sulla mappa": seleziona la linea e chiude la scheda, come in Flutter.
+  function viewLineFromStop(short: string) {
+    const group = allLineGroups.find((g) => g.shortName === short);
+    if (group && !isLineSelected(group)) toggleLine(group);
+    closeStop();
   }
 
   function zoomBy(delta: number) {
@@ -479,42 +518,95 @@
   {/if}
 
   {#if selectedStop}
-    <section class="stop-card">
-      <div class="stop-head">
-        <div>
-          <h2>{cleanStopName(selectedStop.name)}</h2>
-          <p class="meta">Fermata {selectedStop.code}</p>
-        </div>
-        <button type="button" class="close" onclick={() => (selectedStop = null)} aria-label="Chiudi">×</button>
+    <div class="backdrop" role="presentation" onclick={closeStop}></div>
+    <section class="sheet stop-sheet" aria-label="Fermata">
+      <div class="sheet-head">
+        <h2>{cleanStopName(selectedStop.name)}{selectedStop.code ? ` · ${selectedStop.code}` : ''}</h2>
+        <button type="button" class="close" onclick={closeStop} aria-label="Chiudi">×</button>
+      </div>
+      <div class="date-modes" role="group" aria-label="Vista partenze">
+        <button type="button" class:active={!stopChronological} onclick={() => (stopChronological = false)}>Per linea</button>
+        <button type="button" class:active={stopChronological} onclick={() => (stopChronological = true)}>Cronologico</button>
       </div>
       {#if loadingDepartures}
-        <p>Caricamento…</p>
+        <p class="empty">Caricamento…</p>
       {:else if departures.length === 0}
-        <p>Nessuna partenza programmata oggi.</p>
+        <p class="empty">Nessuna partenza programmata oggi.</p>
+      {:else if stopChronological}
+        {#each departures.slice(0, stopChronoShown) as d, i (i)}
+          {@render departureRow(d, true)}
+        {/each}
+        {#if stopChronoShown < departures.length}
+          <button
+            type="button"
+            class="more"
+            onclick={() => (stopChronoShown = Math.min(stopChronoShown + 10, departures.length))}
+          >
+            Mostra altre corse
+          </button>
+        {/if}
       {:else}
-        <table>
-          <tbody>
-            {#each departures.slice(0, 40) as d, i (i)}
-              {@const colors = badgeColors(d.route)}
-              <tr>
-                <td class="time">{d.time}</td>
-                <td>
-                  <span class="line" style:background={colors.fill}>{d.route?.short ?? '?'}</span>
-                </td>
-                <td>{d.headsign}</td>
-              </tr>
-            {/each}
-          </tbody>
-        </table>
+        {#each stopGroups as [short, rows] (short)}
+          {@const summary = lineSummary(rows, stopNowSeconds)}
+          {@const shown = stopOpenLines[short]}
+          {@const colors = badgeColors(rows[0].route)}
+          <div class="line-group">
+            <div class="line-head">
+              <button type="button" class="line-toggle" onclick={() => toggleStopLine(short)} aria-expanded={shown !== undefined}>
+                <span class="badge small" style:background={colors.fill} style:border={colors.border ? `2px solid ${colors.border}` : 'none'}>
+                  {short}
+                </span>
+                <span class="line-text">
+                  <span class="line-title">{summary.headsign ? `${short} → ${summary.headsign}` : short}</span>
+                  <span class="eta">{summary.phrase}</span>
+                </span>
+              </button>
+              <button type="button" class="view-line" onclick={() => viewLineFromStop(short)} title="Vedi linea sulla mappa" aria-label={`Vedi linea ${short} sulla mappa`}>
+                <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true">
+                  <path fill="currentColor" d="M20.5 3l-.16.03L15 5.1 9 3 3.36 4.9c-.21.07-.36.25-.36.48V20.5c0 .28.22.5.5.5l.16-.03L9 18.9l6 2.1 5.64-1.9c.21-.07.36-.25.36-.48V3.5c0-.28-.22-.5-.5-.5zM15 19l-6-2.11V5l6 2.11V19z" />
+                </svg>
+              </button>
+            </div>
+            {#if shown !== undefined}
+              {#each shown >= rows.length ? rows : pickDisplayRows(rows, stopNowSeconds, shown) as d, i (i)}
+                {@render departureRow(d, false)}
+              {/each}
+              {#if shown < rows.length}
+                <button type="button" class="more" onclick={() => (stopOpenLines[short] = Math.min(shown + 5, rows.length))}>
+                  Mostra altre corse
+                </button>
+              {/if}
+            {/if}
+          </div>
+        {/each}
       {/if}
     </section>
   {/if}
+
+  {#snippet departureRow(d: TodayDeparture, withBadge: boolean)}
+    {@const past = isPast(d.seconds, stopNowSeconds)}
+    {@const colors = badgeColors(d.route)}
+    <div class="dep" class:past>
+      {#if withBadge}
+        <span class="badge small" style:background={colors.fill} style:border={colors.border ? `2px solid ${colors.border}` : 'none'}>
+          {d.route?.short ?? '?'}
+        </span>
+      {/if}
+      <span class="dep-time">{d.time}</span>
+      <span class="dep-when">{past ? 'Corsa passata' : minutesUntilLabel(d.seconds, stopNowSeconds)}</span>
+      <span class="dep-head">{d.headsign ? `→ ${d.headsign}` : ''}</span>
+      <svg class="dep-src" viewBox="0 0 24 24" width="14" height="14" aria-label="Orario da programma">
+        <path fill="currentColor" d="M11.99 2C6.47 2 2 6.48 2 12s4.47 10 9.99 10C17.52 22 22 17.52 22 12S17.52 2 11.99 2zM12 20c-4.42 0-8-3.58-8-8s3.58-8 8-8 8 3.58 8 8-3.58 8-8 8zm.5-13H11v6l5.25 3.15.75-1.23-4.5-2.67z" />
+      </svg>
+    </div>
+  {/snippet}
 </div>
 
 <style>
   .app {
     position: relative;
     height: 100vh;
+    height: 100dvh;
     width: 100vw;
     font-family: system-ui, sans-serif;
     overflow: hidden;
@@ -825,33 +917,8 @@
     z-index: 2;
   }
 
-  .stop-card {
-    position: absolute;
-    left: 12px;
-    bottom: 12px;
-    width: min(360px, calc(100vw - 80px));
-    max-height: 45vh;
-    overflow-y: auto;
-    background: #ffffff;
-    border-radius: 12px;
-    padding: 0.8rem 1rem;
-    box-shadow: 0 2px 10px rgba(0, 0, 0, 0.3);
-    z-index: 2;
-  }
-  .stop-head {
-    display: flex;
-    justify-content: space-between;
-    align-items: flex-start;
-    gap: 0.5rem;
-  }
-  .stop-card h2 {
-    font-size: 1.05rem;
-    margin: 0;
-  }
-  .meta {
-    color: #666;
-    font-size: 0.85rem;
-    margin: 0.2rem 0 0.6rem;
+  .stop-sheet {
+    max-height: 60vh;
   }
   .close {
     border: none;
@@ -860,27 +927,167 @@
     cursor: pointer;
     color: #555;
   }
-  table {
-    width: 100%;
-    border-collapse: collapse;
+  .stop-sheet h2 {
+    font-size: 1.05rem;
+  }
+  .empty {
+    color: #666;
     font-size: 0.9rem;
   }
-  td {
-    padding: 0.25rem 0.3rem;
+  .line-group {
     border-bottom: 1px solid #f0f0f0;
+    padding: 0.2rem 0;
   }
-  .time {
+  .line-head {
+    display: flex;
+    align-items: center;
+    gap: 0.4rem;
+  }
+  .line-toggle {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    align-items: center;
+    gap: 0.6rem;
+    border: none;
+    background: none;
+    padding: 0.4rem 0;
+    cursor: pointer;
+    text-align: left;
+    font: inherit;
+  }
+  .line-text {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+  }
+  .line-title {
+    font-weight: 600;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .eta {
+    color: #448aff;
+    font-size: 0.8rem;
+  }
+  .view-line {
+    border: none;
+    background: none;
+    color: #555;
+    cursor: pointer;
+    padding: 0.4rem;
+  }
+  .dep {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    padding: 0.35rem 0.2rem 0.35rem 0.6rem;
+    font-size: 0.9rem;
+    border-bottom: 1px solid #f5f5f5;
+  }
+  .dep.past {
+    color: #9e9e9e;
+  }
+  .dep-time {
     font-variant-numeric: tabular-nums;
     font-weight: 600;
-    width: 3.5rem;
   }
-  .line {
-    display: inline-block;
-    min-width: 2rem;
-    padding: 0 0.3rem;
-    border-radius: 3px;
-    color: #fff;
-    text-align: center;
+  .dep.past .dep-time {
+    color: #9e9e9e;
+  }
+  .dep-when {
+    color: #448aff;
+    font-size: 0.8rem;
+    white-space: nowrap;
+  }
+  .dep.past .dep-when {
+    color: #9e9e9e;
+  }
+  .dep-head {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .dep-src {
+    color: #9e9e9e;
+    flex-shrink: 0;
+  }
+  .more {
+    border: none;
+    background: none;
+    color: #448aff;
     font-weight: 600;
+    padding: 0.4rem 0.6rem;
+    cursor: pointer;
+  }
+  @media (max-width: 600px) {
+    .searchbar {
+      max-width: none;
+    }
+    .left-menu {
+      top: 68px;
+    }
+    .menu-item {
+      padding: 0.6rem 1rem 0.6rem 0.6rem;
+      font-size: 1rem;
+    }
+    .selection {
+      top: 68px;
+      left: 64px;
+      right: 64px;
+    }
+    .chip {
+      min-height: 36px;
+      padding: 0.35rem 0.7rem 0.35rem 0.35rem;
+      font-size: 0.95rem;
+    }
+    .fab {
+      width: 48px;
+      height: 48px;
+      font-size: 1.4rem;
+    }
+    .fab.names {
+      top: 76px;
+    }
+    .fabs {
+      bottom: calc(12px + env(safe-area-inset-bottom));
+    }
+    .sheet {
+      max-height: 75vh;
+      max-height: 75dvh;
+      padding-bottom: calc(1.4rem + env(safe-area-inset-bottom));
+    }
+    .stop-sheet {
+      max-height: 70vh;
+      max-height: 70dvh;
+    }
+    .results {
+      max-height: 50vh;
+      max-height: 50dvh;
+    }
+    .result {
+      padding: 0.8rem 0.9rem;
+    }
+    .date-modes button {
+      padding: 0.5rem 0.9rem;
+    }
+    .close {
+      padding: 0.4rem;
+      font-size: 1.6rem;
+    }
+    .view-line,
+    .more {
+      padding: 0.6rem;
+    }
+    .dep {
+      padding: 0.5rem 0.3rem 0.5rem 0.6rem;
+    }
+    .error {
+      right: 72px;
+      bottom: calc(12px + env(safe-area-inset-bottom));
+    }
   }
 </style>
