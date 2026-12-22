@@ -29,8 +29,9 @@
   const STYLE_URL = 'https://tiles.openfreemap.org/styles/liberty';
   const TORINO: [number, number] = [7.6869, 45.0703];
   const TORINO_ZOOM = 13;
-  // La licenza dei dati GTT richiede di citare la fonte.
-  const GTT_ATTRIBUTION = '<a href="https://www.gtt.to.it" target="_blank" rel="noopener">Orari © GTT</a> (CC BY 4.0)';
+  // Dicitura e link richiesti dalla licenza: https://www.gtt.to.it/gtt_gtfs_license.html
+  const GTT_ATTRIBUTION =
+    'Data source: GTT S.p.A. – Gruppo Torinese Trasporti (<a href="https://www.gtt.to.it" target="_blank" rel="noopener">gtt.to.it</a>)';
 
   let mapEl: HTMLDivElement;
   let map: MapLibreMap | undefined;
