@@ -1,6 +1,7 @@
 // Tabellone delle stazioni metro: prossime partenze per direzione.
-import { formatSeconds, serviceActiveOn, shiftDay, torinoDay, type Dataset, type Departure } from './gtfs';
+import { type Dataset, type Departure, type Route } from './gtfs';
 import { cleanStopName } from './lines';
+import { formatSeconds, serviceActiveOn, shiftDay, torinoDay } from './time';
 
 type MetroData = Pick<Dataset, 'trips' | 'routes' | 'calendar'>;
 
@@ -16,6 +17,12 @@ export interface MetroDirection {
 // Una stazione è "metro" se tutte le sue corse, di qualsiasi giorno, sono di metropolitana.
 export function isMetroOnly(departures: Departure[], data: MetroData): boolean {
   return departures.length > 0 && departures.every(([, trip]) => data.routes[data.trips[trip]?.[0]]?.type === 1);
+}
+
+// Le linee metro che passano dalla stazione.
+export function metroLines(departures: Departure[], data: MetroData): Route[] {
+  const ids = new Set(departures.map(([, trip]) => data.trips[trip][0]));
+  return [...new Map([...ids].map((id) => [data.routes[id].short, data.routes[id]])).values()];
 }
 
 export function stationName(stopName: string): string {

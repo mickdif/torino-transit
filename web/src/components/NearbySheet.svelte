@@ -46,22 +46,19 @@
 {/snippet}
 
 <BottomSheet label="Linee vicino a te" {onclose}>
+  {#snippet actions()}
+    <button
+      type="button"
+      class="icon-button"
+      onclick={() => onshow(lines.flatMap((e) => e.keys))}
+      title="Mostra tutte sulla mappa"
+      aria-label="Mostra tutte sulla mappa"
+    >
+      <Icon name="route" />
+    </button>
+  {/snippet}
+
   {#snippet header()}
-    <div class="sheet-head">
-      <h2>Linee vicino a te</h2>
-      <span class="actions">
-        <button
-          type="button"
-          class="icon-button"
-          onclick={() => onshow(lines.flatMap((e) => e.keys))}
-          title="Mostra tutte sulla mappa"
-          aria-label="Mostra tutte sulla mappa"
-        >
-          <Icon name="route" />
-        </button>
-        <button type="button" class="icon-button" onclick={onclose} aria-label="Chiudi"><Icon name="close" /></button>
-      </span>
-    </div>
     <div class="choices" role="group" aria-label="Raggruppamento">
       <button type="button" class:active={!perStop} onclick={() => (perStop = false)}>Per linea</button>
       <button type="button" class:active={perStop} onclick={() => (perStop = true)}>Per fermata</button>
@@ -90,10 +87,6 @@
 </BottomSheet>
 
 <style>
-  .actions {
-    display: flex;
-    flex-shrink: 0;
-  }
   section {
     border-bottom: 1px solid var(--surface-highest);
   }

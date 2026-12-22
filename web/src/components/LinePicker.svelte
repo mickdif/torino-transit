@@ -1,16 +1,6 @@
-<script module lang="ts">
-  import type { Route } from '../lib/gtfs';
-  import type { LineGroup, Variant } from '../lib/lines';
-
-  export interface PickerLine {
-    group: LineGroup;
-    route: Route;
-    variants: Variant[];
-  }
-</script>
-
 <script lang="ts">
-  import { badgeColors, selectionState } from '../lib/lines';
+  import { badgeColors, selectionState, type LineGroup } from '../lib/lines';
+  import type { PickerLine } from '../lib/selection';
   import BottomSheet from './BottomSheet.svelte';
   import Icon from './Icon.svelte';
   import LineBadge from './LineBadge.svelte';
@@ -71,10 +61,6 @@
 
 <BottomSheet label="Linee" resizable {onclose}>
   {#snippet header()}
-    <div class="sheet-head">
-      <h2>Linee</h2>
-      <button type="button" class="icon-button" onclick={onclose} aria-label="Chiudi"><Icon name="close" /></button>
-    </div>
     <div class="actions">
       <button type="button" class="icon-button filters" class:dot={filtersChanged} onclick={onfilters} title="Filtri" aria-label="Filtri">
         <Icon name="tune" />

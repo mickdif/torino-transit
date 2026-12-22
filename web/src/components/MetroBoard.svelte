@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import { torinoSecondsOfDay } from '../lib/departures';
+  import { torinoSecondsOfDay } from '../lib/time';
   import type { Dataset, Departure } from '../lib/gtfs';
   import { metroBoard, waitLabel } from '../lib/metro';
 

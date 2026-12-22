@@ -1,6 +1,9 @@
 // "Linee vicino a te": linee in servizio ora con una fermata entro NEARBY_RADIUS.
+import { defaultFilters } from './filters';
 import { activeDepartures, type Dataset, type Departure, type Stop } from './gtfs';
-import { compareShortName, type LineGroup } from './lines';
+import { compareShortName, variantKey, type LineGroup, type Variant } from './lines';
+import { toDateFilter, variantsOnDate } from './selection';
+import { torinoDay, torinoSecondsOfDay } from './time';
 
 export const NEARBY_RADIUS = 200; // metri, come nell'app Flutter
 
@@ -58,7 +61,7 @@ export function nearbyEntries(
 
       const next = upcoming.filter(([, trip]) => {
         const [routeId, serviceId, , shapeId] = data.trips[trip];
-        return keys.has(`${routeId}|${serviceId}|${shapeId}`);
+        return keys.has(variantKey(routeId, serviceId, shapeId));
       });
       const minutesAt = (i: number) => (next[i] ? Math.round((next[i][0] - now.seconds) / 60) : null);
       entries.push({
@@ -73,6 +76,29 @@ export function nearbyEntries(
     }
   }
   return entries;
+}
+
+// Fermate vicine alla posizione e linee in servizio in questo momento.
+export async function findNearby(
+  position: { latitude: number; longitude: number },
+  data: Pick<Dataset, 'stops' | 'trips' | 'calendar'>,
+  groups: LineGroup[],
+  byRoute: Map<string, Variant[]>,
+  now: Date,
+  loadDepartures: (stopId: string) => Promise<Departure[]>,
+): Promise<{ stopCount: number; entries: NearbyEntry[] }> {
+  const found = nearbyStops(data.stops, position.latitude, position.longitude);
+  // Le fermate senza partenze non hanno un file.
+  const stops = await Promise.all(
+    found.map(async (s) => ({ ...s, departures: await loadDepartures(s.stop.id).catch(() => []) })),
+  );
+  const running = toDateFilter({ ...defaultFilters(now), runningNow: true }, now);
+  const runningKeys = (group: LineGroup) => variantsOnDate(group, byRoute, data.calendar, running).map((v) => v.key);
+  const entries = nearbyEntries(stops, data, groups, runningKeys, {
+    ...torinoDay(now),
+    seconds: torinoSecondsOfDay(now),
+  });
+  return { stopCount: found.length, entries };
 }
 
 // Una riga per linea, con la fermata più vicina.

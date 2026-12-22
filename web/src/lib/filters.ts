@@ -1,4 +1,4 @@
-import { torinoDay } from './gtfs';
+import { torinoDay } from './time';
 
 export interface FilterState {
   agency: string; // 'ALL' oppure il codice agenzia

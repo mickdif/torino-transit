@@ -1,18 +1,23 @@
 <script lang="ts">
   import type { Snippet } from 'svelte';
+  import Icon from './Icon.svelte';
 
   // Foglio dal basso come showModalBottomSheet; con `resizable` si trascina la maniglia (35–85%).
   let {
     label,
     onclose,
     resizable = false,
+    title,
+    actions,
     header,
     children,
   }: {
     label: string;
     onclose: () => void;
     resizable?: boolean;
-    header: Snippet;
+    title?: Snippet; // al posto di `label` nell'intestazione
+    actions?: Snippet; // pulsanti accanto a quello di chiusura
+    header?: Snippet; // contenuto fisso sotto il titolo
     children: Snippet;
   } = $props();
 
@@ -60,7 +65,18 @@
       onpointercancel={() => (dragging = false)}
     ></div>
   {/if}
-  <div class="top">{@render header()}</div>
+  <div class="top">
+    <div class="sheet-head">
+      <h2>
+        {#if title}{@render title()}{:else}{label}{/if}
+      </h2>
+      <span class="head-actions">
+        {@render actions?.()}
+        <button type="button" class="icon-button" onclick={onclose} aria-label="Chiudi"><Icon name="close" /></button>
+      </span>
+    </div>
+    {@render header?.()}
+  </div>
   <div class="body">{@render children()}</div>
 </div>
 
@@ -107,6 +123,10 @@
   }
   .handle + .top {
     padding-top: 0;
+  }
+  .head-actions {
+    display: flex;
+    flex-shrink: 0;
   }
   .body {
     flex: 1;

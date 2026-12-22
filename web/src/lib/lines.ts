@@ -1,4 +1,5 @@
-import { serviceActiveOn, shiftDay, type Calendar, type Route, type Trip } from './gtfs';
+import { type Calendar, type Route, type Trip } from './gtfs';
+import { serviceActiveOn, shiftDay } from './time';
 
 // Colori Material usati dall'app Flutter (route_style.dart).
 export const METRO_RED = '#F44336';
@@ -114,11 +115,15 @@ export function agencies(routes: Record<string, Route>): string[] {
   return [...new Set(Object.values(routes).map((r) => r.agency).filter(Boolean))].sort();
 }
 
+export function variantKey(routeId: string, serviceId: string, shapeId: string | null): string {
+  return `${routeId}|${serviceId}|${shapeId}`;
+}
+
 export function buildVariants(trips: Record<string, Trip>): Variant[] {
   const byKey = new Map<string, Variant>();
   for (const [routeId, serviceId, headsign, shapeId, first = null, last = null] of Object.values(trips)) {
     if (!shapeId) continue;
-    const key = `${routeId}|${serviceId}|${shapeId}`;
+    const key = variantKey(routeId, serviceId, shapeId);
     const variant = byKey.get(key);
     if (!variant) {
       byKey.set(key, { key, routeId, serviceId, shapeId, headsign: headsign.trim(), first, last });

@@ -1,20 +1,15 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import { loadJson } from '../lib/data';
-  import {
-    groupByLine,
-    isPast,
-    lineSummary,
-    minutesUntilLabel,
-    pickDisplayRows,
-    torinoSecondsOfDay,
-  } from '../lib/departures';
-  import { departuresToday, torinoDay, type Dataset, type Departure, type Stop, type TodayDeparture } from '../lib/gtfs';
-  import { badgeColors, cleanStopName, compareShortName } from '../lib/lines';
+  import { loadStopDepartures } from '../lib/data';
+  import { groupByLine, isPast, lineSummary, minutesUntilLabel, pickDisplayRows } from '../lib/departures';
+  import { departuresToday, type Dataset, type Departure, type Stop, type TodayDeparture } from '../lib/gtfs';
+  import { cleanStopName, compareShortName, lineColor } from '../lib/lines';
   import BottomSheet from './BottomSheet.svelte';
-  import { isMetroOnly, stationName } from '../lib/metro';
+  import LineBadge from './LineBadge.svelte';
+  import { isMetroOnly, metroLines, stationName } from '../lib/metro';
   import Icon from './Icon.svelte';
   import MetroBoard from './MetroBoard.svelte';
+  import { torinoDay, torinoSecondsOfDay } from '../lib/time';
 
   let {
     stop,
@@ -42,14 +37,14 @@
   // Linee espanse nella vista per linea, con quante corse mostrano (assente = chiusa).
   let openLines = $state<Record<string, number>>({});
   const groups = $derived([...groupByLine(departures)].sort(([a], [b]) => compareShortName(a, b)));
-  const title = $derived(`${cleanStopName(stop.name)}${stop.code ? ` · ${stop.code}` : ''}`);
+  const surfaceTitle = $derived(`${cleanStopName(stop.name)}${stop.code ? ` · ${stop.code}` : ''}`);
 
   onMount(async () => {
     try {
-      const file = await loadJson<{ departures: Departure[] }>(`stops/${stop.id}.json`);
+      const all = await loadStopDepartures(stop.id);
       const { ymd, weekdayIndex } = torinoDay(now);
-      if (isMetroOnly(file.departures, data)) metroDepartures = file.departures;
-      else departures = departuresToday(file.departures, data, ymd, weekdayIndex);
+      if (isMetroOnly(all, data)) metroDepartures = all;
+      else departures = departuresToday(all, data, ymd, weekdayIndex);
     } catch (e) {
       error = e instanceof Error ? e.message : String(e);
     } finally {
@@ -64,15 +59,15 @@
 </script>
 
 <BottomSheet label="Fermata" {onclose}>
-  {#snippet header()}
-    <div class="sheet-head">
-      {#if metroDepartures}
-        <h2><span class="metro">M1</span> {stationName(stop.name)}</h2>
-      {:else}
-        <h2>{title}</h2>
-      {/if}
-      <button type="button" class="icon-button" onclick={onclose} aria-label="Chiudi"><Icon name="close" /></button>
-    </div>
+  {#snippet title()}
+    {#if metroDepartures}
+      {#each metroLines(metroDepartures, data) as route (route.short)}
+        <span class="metro" style:background={lineColor(route)}>{route.short}</span>{' '}
+      {/each}
+      {stationName(stop.name)}
+    {:else}
+      {surfaceTitle}
+    {/if}
   {/snippet}
 
   {#if !metroDepartures}
@@ -106,22 +101,17 @@
     {#each groups as [short, rows] (short)}
       {@const summary = lineSummary(rows, nowSeconds)}
       {@const shown = openLines[short]}
-      {@const colors = badgeColors(rows[0].route)}
       <div class="line-group">
         <div class="line-head">
           <button type="button" class="line-toggle" onclick={() => toggleLine(short)} aria-expanded={shown !== undefined}>
-            <span class="badge small" style:background={colors.fill} style:border={colors.border ? `2px solid ${colors.border}` : 'none'}>
-              {short}
-            </span>
+            <LineBadge route={rows[0].route} label={short} small />
             <span class="line-text">
               <span class="line-title">{summary.headsign ? `${short} → ${summary.headsign}` : short}</span>
               <span class="eta">{summary.phrase}</span>
             </span>
           </button>
           <button type="button" class="view-line" onclick={() => onviewline(short)} title="Vedi linea sulla mappa" aria-label={`Vedi linea ${short} sulla mappa`}>
-            <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true">
-              <path fill="currentColor" d="M20.5 3l-.16.03L15 5.1 9 3 3.36 4.9c-.21.07-.36.25-.36.48V20.5c0 .28.22.5.5.5l.16-.03L9 18.9l6 2.1 5.64-1.9c.21-.07.36-.25.36-.48V3.5c0-.28-.22-.5-.5-.5zM15 19l-6-2.11V5l6 2.11V19z" />
-            </svg>
+            <Icon name="map" size={20} />
           </button>
         </div>
         {#if shown !== undefined}
@@ -141,19 +131,14 @@
 
 {#snippet departureRow(d: TodayDeparture, withBadge: boolean)}
   {@const past = isPast(d.seconds, nowSeconds)}
-  {@const colors = badgeColors(d.route)}
   <div class="dep" class:past>
     {#if withBadge}
-      <span class="badge small" style:background={colors.fill} style:border={colors.border ? `2px solid ${colors.border}` : 'none'}>
-        {d.route?.short ?? '?'}
-      </span>
+      <LineBadge route={d.route} label={d.route?.short ?? '?'} small />
     {/if}
     <span class="dep-time">{d.time}</span>
     <span class="dep-when">{past ? 'Corsa passata' : minutesUntilLabel(d.seconds, nowSeconds)}</span>
     <span class="dep-head">{d.headsign ? `→ ${d.headsign}` : ''}</span>
-    <svg class="dep-src" viewBox="0 0 24 24" width="14" height="14" aria-label="Orario da programma">
-      <path fill="currentColor" d="M11.99 2C6.47 2 2 6.48 2 12s4.47 10 9.99 10C17.52 22 22 17.52 22 12S17.52 2 11.99 2zM12 20c-4.42 0-8-3.58-8-8s3.58-8 8-8 8 3.58 8 8-3.58 8-8 8zm.5-13H11v6l5.25 3.15.75-1.23-4.5-2.67z" />
-    </svg>
+    <span class="dep-src" role="img" aria-label="Orario da programma"><Icon name="schedule" size={14} /></span>
   </div>
 {/snippet}
 
@@ -162,7 +147,6 @@
     display: inline-block;
     padding: 0 8px;
     border-radius: 6px;
-    background: #f44336;
     color: #fff;
     font-weight: 700;
   }
@@ -252,6 +236,7 @@
   .dep-src {
     color: #9e9e9e;
     flex-shrink: 0;
+    line-height: 0;
   }
   .more {
     border: none;

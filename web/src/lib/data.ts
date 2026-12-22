@@ -1,6 +1,8 @@
-import { DATA_BASE, type Dataset, type Stop } from './gtfs';
+import type { Dataset, Departure, Stop } from './gtfs';
 
-export async function loadJson<T>(path: string): Promise<T> {
+const DATA_BASE = `${import.meta.env.BASE_URL}data`;
+
+async function loadJson<T>(path: string): Promise<T> {
   const response = await fetch(`${DATA_BASE}/${path}`);
   if (!response.ok) throw new Error(`${path}: HTTP ${response.status}`);
   return response.json() as Promise<T>;
@@ -16,4 +18,8 @@ export async function loadDataset(): Promise<Dataset> {
     loadJson<Dataset['manifest']>('manifest.json'),
   ]);
   return { stops, routes, trips, calendar, shapes, manifest };
+}
+
+export async function loadStopDepartures(stopId: string): Promise<Departure[]> {
+  return (await loadJson<{ departures: Departure[] }>(`stops/${stopId}.json`)).departures;
 }

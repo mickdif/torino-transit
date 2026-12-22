@@ -4,28 +4,26 @@
   import 'maplibre-gl/dist/maplibre-gl.css';
   import Icon from './components/Icon.svelte';
   import LineFilters from './components/LineFilters.svelte';
-  import LinePicker, { type PickerLine } from './components/LinePicker.svelte';
+  import LinePicker from './components/LinePicker.svelte';
   import NearbySheet from './components/NearbySheet.svelte';
   import SideMenu from './components/SideMenu.svelte';
   import StopSheet from './components/StopSheet.svelte';
   import TopBar from './components/TopBar.svelte';
   import VariantSheet from './components/VariantSheet.svelte';
-  import { loadDataset, loadJson } from './lib/data';
-  import { torinoSecondsOfDay } from './lib/departures';
+  import { loadDataset, loadStopDepartures } from './lib/data';
   import { defaultFilters, filtersChanged, type FilterState } from './lib/filters';
-  import { torinoDay, type Dataset, type Departure, type Stop } from './lib/gtfs';
+  import { currentPosition } from './lib/geolocation';
+  import type { Dataset, Stop } from './lib/gtfs';
   import {
     agencies,
     buildVariants,
     groupLines,
-    routeMatchesFilters,
     variantEntries,
     variantMatchesDate,
-    type DateFilter,
     type LineGroup,
-    type Variant,
   } from './lib/lines';
-  import { NEARBY_RADIUS, nearbyEntries, nearbyStops, type NearbyEntry } from './lib/nearby';
+  import { findNearby, NEARBY_RADIUS, type NearbyEntry } from './lib/nearby';
+  import { indexByRoute, pickerLines, selectedLines, toDateFilter, variantsOnDate } from './lib/selection';
   import { addLineLayers, createStopMarkers, drawLines, LABEL_ZOOM } from './lib/mapLayers';
 
   const STYLE_URL = 'https://tiles.openfreemap.org/styles/liberty';
@@ -60,62 +58,18 @@
 
   const variants = $derived(data ? buildVariants(data.trips) : []);
   const groups = $derived(data ? groupLines(data.routes) : []);
-  const byRoute = $derived.by(() => {
-    const out = new Map<string, Variant[]>();
-    for (const v of variants) {
-      const list = out.get(v.routeId);
-      if (list) list.push(v);
-      else out.set(v.routeId, [v]);
-    }
-    return out;
-  });
+  const byRoute = $derived(indexByRoute(variants));
   const agencyIds = $derived.by(() => {
     const order = (id: string) => (id === 'U' ? 0 : id === 'E' ? 1 : 2);
     return data ? agencies(data.routes).sort((a, b) => order(a) - order(b)) : [];
   });
 
-  function dateFilter(f: FilterState, now: Date): DateFilter {
-    const day = torinoDay(f.dateMode === 'date' ? new Date(`${f.pickedDate}T12:00:00`) : now);
-    return { mode: f.dateMode, ...day, runningNow: f.runningNow, nowSeconds: torinoSecondsOfDay(now) };
-  }
-
-  // Varianti di una linea che passano il filtro data.
-  function onDate(group: LineGroup, filter: DateFilter): Variant[] {
-    if (!data) return [];
-    const calendar = data.calendar;
-    return group.routeIds
-      .flatMap((id) => byRoute.get(id) ?? [])
-      .filter((v) => variantMatchesDate(v, calendar, filter));
-  }
-
-  // Linee mostrate nella griglia: filtri di agenzia, notturne e data; la metro per prima.
-  const pickerLines = $derived.by(() => {
-    if (!data) return [];
-    const loaded = data;
-    const filter = dateFilter(filters, clock);
-    const lines: PickerLine[] = [];
-    for (const group of groups) {
-      const routeIds = group.routeIds.filter((id) => routeMatchesFilters(loaded.routes[id], filters));
-      if (routeIds.length === 0) continue;
-      const found = onDate({ ...group, routeIds }, filter);
-      if (found.length > 0) lines.push({ group, route: loaded.routes[routeIds[0]], variants: found });
-    }
-    const isMetro = (line: PickerLine) => line.route.type === 1;
-    return [...lines.filter(isMetro), ...lines.filter((l) => !isMetro(l))];
-  });
-
-  const chips = $derived.by(() => {
-    if (!data) return [];
-    const loaded = data;
-    return groups.flatMap((group) => {
-      const found = group.routeIds.flatMap((id) => byRoute.get(id) ?? []).filter((v) => selected.has(v.key));
-      return found.length > 0 ? [{ group, route: loaded.routes[found[0].routeId], variants: found }] : [];
-    });
-  });
+  const lines = $derived(data ? pickerLines(groups, byRoute, data, filters, clock) : []);
+  const chips = $derived(data ? selectedLines(groups, byRoute, data.routes, selected) : []);
 
   const entries = $derived(
     data && variantGroup
-      ? variantEntries(pickerLines.find((l) => l.group === variantGroup)?.variants ?? [], data.calendar)
+      ? variantEntries(lines.find((l) => l.group === variantGroup)?.variants ?? [], data.calendar)
       : [],
   );
 
@@ -135,8 +89,9 @@
 
   // Ricerca e "Vedi linea": aggiunge le varianti di oggi, a prescindere dai filtri.
   function showLine(group: LineGroup) {
-    const today = dateFilter(defaultFilters(), new Date());
-    setVariants(onDate(group, today).map((v) => v.key), true);
+    if (!data) return;
+    const today = toDateFilter(defaultFilters(), new Date());
+    setVariants(variantsOnDate(group, byRoute, data.calendar, today).map((v) => v.key), true);
   }
 
   // Un filtro di data più stretto toglie dalla mappa le varianti che non vi rientrano.
@@ -147,7 +102,7 @@
     clock = new Date();
     if (!dateChanged || !data) return;
     const calendar = data.calendar;
-    const filter = dateFilter(next, clock);
+    const filter = toDateFilter(next, clock);
     setSelection(
       new Set(variants.filter((v) => selected.has(v.key) && variantMatchesDate(v, calendar, filter)).map((v) => v.key)),
     );
@@ -183,51 +138,21 @@
     noticeTimer = setTimeout(() => (notice = null), duration);
   }
 
-  function currentPosition(): Promise<GeolocationPosition> {
-    return new Promise((resolve, reject) =>
-      navigator.geolocation.getCurrentPosition(resolve, reject, { enableHighAccuracy: true, timeout: 15000 }),
-    );
-  }
-
   // Centra la mappa sull'utente ed elenca le linee in servizio ora nei dintorni.
   async function showNearby() {
     if (!data || !map || locating) return;
-    if (!window.isSecureContext || !navigator.geolocation) {
-      showNotice('La posizione è disponibile solo su una connessione sicura (HTTPS)');
-      return;
-    }
     locating = true;
     showNotice('Ricerca della posizione…', 20000);
     try {
-      const { latitude, longitude } = (await currentPosition()).coords;
+      const position = await currentPosition();
       notice = null;
-      map.flyTo({ center: [longitude, latitude], zoom: Math.max(map.getZoom(), LABEL_ZOOM) });
-      const found = nearbyStops(data.stops, latitude, longitude);
-      if (found.length === 0) {
-        showNotice(`Nessuna fermata entro ${NEARBY_RADIUS}m`);
-        return;
-      }
-      const stops = await Promise.all(
-        found.map(async (s) => ({
-          ...s,
-          // Le fermate senza partenze non hanno un file.
-          departures: await loadJson<{ departures: Departure[] }>(`stops/${s.stop.id}.json`).then(
-            (file) => file.departures,
-            () => [],
-          ),
-        })),
-      );
-      const now = new Date();
-      const running = dateFilter({ ...defaultFilters(now), runningNow: true }, now);
-      const entries = nearbyEntries(stops, data, groups, (g) => onDate(g, running).map((v) => v.key), {
-        ...torinoDay(now),
-        seconds: torinoSecondsOfDay(now),
-      });
-      if (entries.length === 0) showNotice(`Nessuna linea in servizio ora entro ${NEARBY_RADIUS}m`);
+      map.flyTo({ center: [position.longitude, position.latitude], zoom: Math.max(map.getZoom(), LABEL_ZOOM) });
+      const { stopCount, entries } = await findNearby(position, data, groups, byRoute, new Date(), loadStopDepartures);
+      if (stopCount === 0) showNotice(`Nessuna fermata entro ${NEARBY_RADIUS}m`);
+      else if (entries.length === 0) showNotice(`Nessuna linea in servizio ora entro ${NEARBY_RADIUS}m`);
       else nearby = entries;
     } catch (e) {
-      const denied = (e as GeolocationPositionError).code === 1;
-      showNotice(denied ? 'Permesso di localizzazione negato' : 'Impossibile ottenere la posizione');
+      showNotice(e instanceof Error ? e.message : String(e));
     } finally {
       locating = false;
     }
@@ -356,7 +281,7 @@
 
   {#if showPicker}
     <LinePicker
-      lines={pickerLines}
+      {lines}
       {chips}
       {selected}
       filtersChanged={filtersChanged(filters)}

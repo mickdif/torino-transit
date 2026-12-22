@@ -21,13 +21,6 @@
 </script>
 
 <BottomSheet label={title} {onclose}>
-  {#snippet header()}
-    <div class="sheet-head">
-      <h2>{title}</h2>
-      <button type="button" class="icon-button" onclick={onclose} aria-label="Chiudi"><Icon name="close" /></button>
-    </div>
-  {/snippet}
-
   {#each entries as entry (entry.id)}
     <label>
       <span class="text">

@@ -1,7 +1,6 @@
 <script lang="ts">
   import type { FilterState } from '../lib/filters';
   import BottomSheet from './BottomSheet.svelte';
-  import Icon from './Icon.svelte';
 
   let {
     filters,
@@ -21,13 +20,6 @@
 </script>
 
 <BottomSheet label="Filtri" {onclose}>
-  {#snippet header()}
-    <div class="sheet-head">
-      <h2>Filtri</h2>
-      <button type="button" class="icon-button" onclick={onclose} aria-label="Chiudi"><Icon name="close" /></button>
-    </div>
-  {/snippet}
-
   <label class="field">
     Agenzia
     <select value={filters.agency} onchange={(e) => change({ agency: e.currentTarget.value })}>

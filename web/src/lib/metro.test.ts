@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { Calendar, Departure, Route, Trip } from './gtfs';
-import { isMetroOnly, metroBoard, waitLabel } from './metro';
+import { isMetroOnly, metroBoard, metroLines, waitLabel } from './metro';
 
 const everyDay: Calendar = { days: Array(7).fill(true), start: '20260101', end: '20261231', added: [], removed: [] };
 const data = {
@@ -45,6 +45,10 @@ describe('tabellone metro', () => {
   it('a servizio chiuso mostra la prima corsa del giorno dopo', () => {
     const board = metroBoard(departures, data, 'METRO DANTE', now, 23 * 3600);
     expect(board[0].next[0].time).toBe('14:02');
+  });
+
+  it('prende il nome della linea dai dati', () => {
+    expect(metroLines(departures, data).map((r) => r.short)).toEqual(['M1']);
   });
 
   it('formatta l attesa', () => {

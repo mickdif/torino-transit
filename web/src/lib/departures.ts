@@ -3,19 +3,6 @@ import type { TodayDeparture } from './gtfs';
 // Una partenza resta "attuale" per 5 minuti dopo l'orario, come kPastTolerance in Flutter.
 const PAST_TOLERANCE_SECONDS = 5 * 60;
 
-// Secondi dalla mezzanotte di oggi nel fuso di Torino.
-export function torinoSecondsOfDay(now: Date): number {
-  const parts = new Intl.DateTimeFormat('en-GB', {
-    timeZone: 'Europe/Rome',
-    hour: '2-digit',
-    minute: '2-digit',
-    second: '2-digit',
-    hourCycle: 'h23',
-  }).formatToParts(now);
-  const get = (type: string) => Number(parts.find((p) => p.type === type)?.value ?? 0);
-  return get('hour') * 3600 + get('minute') * 60 + get('second');
-}
-
 export function isPast(seconds: number, nowSeconds: number): boolean {
   return seconds < nowSeconds - PAST_TOLERANCE_SECONDS;
 }
