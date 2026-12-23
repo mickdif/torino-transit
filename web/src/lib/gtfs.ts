@@ -28,8 +28,8 @@ export interface Calendar {
   removed: string[];
 }
 
-// [secondi dalla mezzanotte del giorno di servizio (può superare 86400), trip_id]
-export type Departure = [number, string];
+// [secondi dalla mezzanotte del giorno di servizio (può superare 86400), trip_id, stop_sequence]
+export type Departure = [number, string, number?];
 
 export interface Manifest {
   feed_version: string;
@@ -60,6 +60,9 @@ export interface TodayDeparture {
   seconds: number;
   route: Route | undefined;
   headsign: string;
+  trip: string;
+  sequence: number | null;
+  day: string; // giorno di servizio, YYYYMMDD
 }
 
 // Corse di ieri ancora utili dopo mezzanotte: dalle 23:55 del giorno di servizio in poi.
@@ -73,18 +76,28 @@ export function activeDepartures(
   ymd: string,
   weekdayIndex: number,
 ): Departure[] {
+  return activeWithDay(departures, data, ymd, weekdayIndex).map(([departure]) => departure);
+}
+
+// Come sopra, con il giorno di servizio di ogni partenza.
+function activeWithDay(
+  departures: Departure[],
+  data: Pick<Dataset, 'trips' | 'calendar'>,
+  ymd: string,
+  weekdayIndex: number,
+): [Departure, string][] {
   const yesterday = shiftDay(ymd, -1);
-  const out: Departure[] = [];
-  for (const [seconds, trip] of departures) {
+  const out: [Departure, string][] = [];
+  for (const [seconds, trip, sequence] of departures) {
     const info = data.trips[trip];
     if (info === undefined) continue;
     const calendar = data.calendar[info[1]];
-    if (serviceActiveOn(calendar, ymd, weekdayIndex)) out.push([seconds, trip]);
+    if (serviceActiveOn(calendar, ymd, weekdayIndex)) out.push([[seconds, trip, sequence], ymd]);
     if (seconds >= CARRY_OVER_FROM && serviceActiveOn(calendar, yesterday.ymd, yesterday.weekdayIndex)) {
-      out.push([seconds - 86400, trip]);
+      out.push([[seconds - 86400, trip, sequence], yesterday.ymd]);
     }
   }
-  return out.sort((a, b) => a[0] - b[0]);
+  return out.sort((a, b) => a[0][0] - b[0][0]);
 }
 
 export function departuresToday(
@@ -93,8 +106,8 @@ export function departuresToday(
   ymd: string,
   weekdayIndex: number,
 ): TodayDeparture[] {
-  return activeDepartures(departures, data, ymd, weekdayIndex).map(([seconds, trip]) => {
+  return activeWithDay(departures, data, ymd, weekdayIndex).map(([[seconds, trip, sequence], day]) => {
     const [routeId, , headsign] = data.trips[trip];
-    return { time: formatSeconds((seconds + 86400) % 86400), seconds, route: data.routes[routeId], headsign };
+    return { time: formatSeconds((seconds + 86400) % 86400), seconds, route: data.routes[routeId], headsign, trip, sequence: sequence ?? null, day };
   });
 }

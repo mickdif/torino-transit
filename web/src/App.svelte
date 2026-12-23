@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount } from 'svelte';
+  import { onMount, untrack } from 'svelte';
   import { Map as MapLibreMap, setWorkerUrl, type Marker } from 'maplibre-gl';
   import mapWorkerUrl from 'maplibre-gl/dist/maplibre-gl-worker.mjs?worker&url';
   import 'maplibre-gl/dist/maplibre-gl.css';
@@ -27,9 +27,10 @@
   } from './lib/lines';
   import { findNearby, NEARBY_RADIUS, type NearbyEntry } from './lib/nearby';
   import { indexByRoute, pickerLines, selectedLines, toDateFilter, variantsOnDate } from './lib/selection';
-  import { addLineLayers, createStopMarkers, drawLines, LABEL_ZOOM } from './lib/mapLayers';
+  import { addLineLayers, createStopMarkers, createVehicleMarkers, drawLines, LABEL_ZOOM } from './lib/mapLayers';
   import { metroLabels, stopsOfVariants } from './lib/stopLines';
   import { formatYmd } from './lib/time';
+  import { heading, liveLines, loadVehicles, MAX_LIVE_LINES, REFRESH_MS, type Vehicle } from './lib/vehicles';
 
   // Senza questo la build di produzione non include il worker della mappa.
   setWorkerUrl(mapWorkerUrl);
@@ -44,6 +45,8 @@
   let mapEl: HTMLDivElement;
   let map: MapLibreMap | undefined;
   let stopMarkers: Marker[] = [];
+  let vehicleMarkers: Marker[] = [];
+  let vehicles = $state.raw<Vehicle[]>([]);
 
   let data = $state.raw<Dataset | null>(null);
   let error = $state<string | null>(null);
@@ -149,6 +152,78 @@
       onSelect: selectStop,
     });
   }
+
+  const live = $derived(
+    liveLines(selected, new Map(variants.map((v) => [v.key, data?.routes[v.routeId]?.short ?? v.routeId]))),
+  );
+  // Avvisa quando qualche linea selezionata resta senza mezzi.
+  const overLimit = $derived(live.total > MAX_LIVE_LINES);
+  $effect(() => {
+    if (overLimit) untrack(() => showNotice(`Mezzi in tempo reale solo per le ultime ${MAX_LIVE_LINES} linee selezionate`));
+  });
+
+  // Le posizioni si chiedono solo con almeno una linea selezionata e la pagina in vista.
+  const tracking = $derived(selected.size > 0);
+  $effect(() => {
+    if (!tracking) return;
+    let active = true;
+    let busy = false;
+    let failed = false;
+    const refresh = async () => {
+      if (busy || document.hidden) return;
+      busy = true;
+      try {
+        const next = await loadVehicles();
+        if (active) vehicles = next;
+        failed = false;
+      } catch {
+        if (!active) return;
+        vehicles = [];
+        // Un solo avviso finché il servizio non torna.
+        if (!failed) showNotice('Posizioni dei mezzi non disponibili');
+        failed = true;
+      } finally {
+        busy = false;
+      }
+    };
+    untrack(refresh);
+    const timer = setInterval(refresh, REFRESH_MS);
+    document.addEventListener('visibilitychange', refresh);
+    return () => {
+      active = false;
+      clearInterval(timer);
+      document.removeEventListener('visibilitychange', refresh);
+      vehicles = [];
+    };
+  });
+
+  // I mezzi delle linee selezionate (il feed permette di distinguerli per linea, come in Flutter).
+  $effect(() => {
+    const items = vehicles;
+    const keys = selected;
+    const shown = live.live;
+    if (!map || !data) return;
+    const shapesByRoute = new Map<string, [number, number][][]>();
+    for (const v of variants) {
+      if (!keys.has(v.key) || !shown.has(data.routes[v.routeId]?.short ?? v.routeId)) continue;
+      const list = shapesByRoute.get(v.routeId) ?? [];
+      const shape = data.shapes[v.shapeId];
+      if (shape) list.push(shape);
+      shapesByRoute.set(v.routeId, list);
+    }
+    vehicleMarkers = createVehicleMarkers(
+      map,
+      items.flatMap((vehicle) => {
+        const shapes = shapesByRoute.get(vehicle.route);
+        if (!shapes) return [];
+        return [{ vehicle, route: data!.routes[vehicle.route], heading: heading(vehicle, shapes) }];
+      }),
+    );
+    return () => {
+      for (const marker of vehicleMarkers) marker.remove();
+      vehicleMarkers = [];
+    };
+  });
 
   let noticeTimer: ReturnType<typeof setTimeout> | undefined;
   function showNotice(message: string, duration = 4000) {
@@ -437,6 +512,43 @@
   .error {
     background: #ffdad6;
     color: #93000a;
+  }
+  :global(.vehicle) {
+    width: 44px;
+    height: 44px;
+    z-index: 1;
+  }
+  :global(.vehicle-circle) {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    width: 100%;
+    height: 100%;
+    box-sizing: border-box;
+    overflow: hidden;
+    border: 2.5px solid #fff;
+    border-radius: 50%;
+    color: #fff;
+    font: 700 11px/13px system-ui, sans-serif;
+    white-space: nowrap;
+    box-shadow: 0 1px 3px rgba(0, 0, 0, 0.4);
+  }
+  :global(.vehicle-wedge) {
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+  }
+  :global(.vehicle-wedge::before) {
+    content: '';
+    position: absolute;
+    top: -8px;
+    left: 50%;
+    margin-left: -7px;
+    border: 7px solid transparent;
+    border-top: 0;
+    border-bottom: 9px solid #fff;
+    filter: drop-shadow(0 -1px 1px rgba(0, 0, 0, 0.5));
   }
   :global(.stop-badge) {
     height: 24px;

@@ -10,7 +10,7 @@ Output in pipeline/out (o --out-dir):
   stops.json, routes.json, shapes.json, trips.json, calendar.json, manifest.json
   stop_variants.json    linee (linea|servizio|tracciato) che passano da ogni fermata
   trips.json: {trip_id: [route_id, service_id, headsign, shape_id, prima_partenza, ultima_partenza]}
-  stops/<stop_id>.json  partenze della fermata: [[secondi_da_mezzanotte, trip_id], ...]
+  stops/<stop_id>.json  partenze della fermata: [[secondi_da_mezzanotte, trip_id, stop_sequence], ...]
 """
 from __future__ import annotations
 
@@ -190,7 +190,7 @@ def load_shapes(feed_dir: Path) -> dict[str, list[list[float]]]:
 
 
 def group_departures(feed_dir: Path, trips: dict[str, dict]) -> tuple[dict[str, list], Stats]:
-    by_stop: defaultdict[str, list[tuple[int, str]]] = defaultdict(list)
+    by_stop: defaultdict[str, list[tuple[int, str, int]]] = defaultdict(list)
     stats = Stats()
     for row in read_rows(feed_dir / 'stop_times.txt'):
         stats.stop_times += 1
@@ -201,7 +201,7 @@ def group_departures(feed_dir: Path, trips: dict[str, dict]) -> tuple[dict[str, 
         if row['trip_id'] not in trips:
             stats.unknown_trip += 1
             continue
-        by_stop[row['stop_id']].append((seconds, row['trip_id']))
+        by_stop[row['stop_id']].append((seconds, row['trip_id'], int(row['stop_sequence'])))
     return by_stop, stats
 
 
@@ -209,7 +209,7 @@ def trip_time_spans(by_stop: dict[str, list]) -> dict[str, tuple[int, int]]:
     """Prima e ultima partenza di ogni corsa, per il filtro "in servizio ora"."""
     spans: dict[str, tuple[int, int]] = {}
     for departures in by_stop.values():
-        for seconds, trip_id in departures:
+        for seconds, trip_id, _ in departures:
             first, last = spans.get(trip_id, (seconds, seconds))
             spans[trip_id] = (min(first, seconds), max(last, seconds))
     return spans
@@ -221,7 +221,7 @@ def stop_variants(trips: dict[str, dict], by_stop: dict[str, list]) -> dict:
     stops: dict[str, list[int]] = {}
     for stop_id, departures in sorted(by_stop.items()):
         keys = set()
-        for _, trip_id in departures:
+        for _, trip_id, _ in departures:
             trip = trips[trip_id]
             keys.add(f"{trip['route']}|{trip['service']}|{trip['shape'] or 'null'}")
         stops[stop_id] = [index.setdefault(key, len(index)) for key in sorted(keys)]

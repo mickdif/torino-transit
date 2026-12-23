@@ -7,6 +7,9 @@ const row = (seconds: number, short = '30', headsign = 'Centro'): TodayDeparture
   seconds,
   route: { short, long: '', agency: 'U', color: '', type: 3 },
   headsign,
+  trip: '',
+  sequence: null,
+  day: '',
 });
 
 describe('minutesUntilLabel', () => {
@@ -53,6 +56,9 @@ describe('upcomingDepartures', () => {
       time: '',
       route: undefined,
       headsign: '',
+      trip: '',
+      sequence: null,
+      day: '',
     }));
     expect(upcomingDepartures(rows, 14 * 3600).map((d) => d.seconds)).toEqual([14 * 3600 - 120, 15 * 3600]);
   });

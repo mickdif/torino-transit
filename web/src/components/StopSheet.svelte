@@ -1,6 +1,8 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import { loadStopDepartures } from '../lib/data';
+  import { applyDelays, delayLabel, loadDelays, type DelayFeed, type LiveDeparture } from '../lib/delays';
+  import { REFRESH_MS } from '../lib/vehicles';
   import { groupByLine, lineSummary, minutesUntilLabel, upcomingDepartures } from '../lib/departures';
   import { departuresToday, type Dataset, type Departure, type Stop, type TodayDeparture } from '../lib/gtfs';
   import { cleanStopName, compareShortName, lineColor } from '../lib/lines';
@@ -28,11 +30,16 @@
     onclose: () => void;
   } = $props();
 
-  // "Adesso" è fissato all'apertura, come in Flutter.
-  const now = new Date();
-  const nowSeconds = torinoSecondsOfDay(now);
+  // Il giorno è fissato all'apertura; "adesso" avanza con gli aggiornamenti in tempo reale.
+  const opened = new Date();
+  const openedSeconds = torinoSecondsOfDay(opened);
+  let now = $state(opened.getTime());
+  const nowSeconds = $derived(openedSeconds + Math.floor((now - opened.getTime()) / 1000));
 
-  let departures = $state<TodayDeparture[]>([]);
+  let scheduled = $state.raw<TodayDeparture[]>([]);
+  let feed = $state.raw<DelayFeed | null>(null);
+  let unavailable = $state(false);
+  const departures = $derived(applyDelays(scheduled, feed, now, nowSeconds));
   let loading = $state(true);
   // Valorizzato solo per le stazioni servite esclusivamente dalla metro.
   let metroDepartures = $state.raw<Departure[] | null>(null);
@@ -48,14 +55,42 @@
   onMount(async () => {
     try {
       const all = await loadStopDepartures(stop.id);
-      const { ymd, weekdayIndex } = torinoDay(now);
+      const { ymd, weekdayIndex } = torinoDay(opened);
       if (isMetroOnly(all, data)) metroDepartures = all;
-      else departures = departuresToday(all, data, ymd, weekdayIndex);
+      else scheduled = departuresToday(all, data, ymd, weekdayIndex);
     } catch (e) {
       error = e instanceof Error ? e.message : String(e);
     } finally {
       loading = false;
     }
+  });
+
+  // Le previsioni si chiedono finché la scheda è aperta e la pagina in vista (la metro non ne ha).
+  $effect(() => {
+    if (scheduled.length === 0) return;
+    let active = true;
+    const refresh = async () => {
+      if (document.hidden) return;
+      try {
+        const next = await loadDelays();
+        if (!active) return;
+        feed = next;
+        unavailable = false;
+      } catch {
+        if (!active) return;
+        feed = null;
+        unavailable = true;
+      }
+      now = Date.now();
+    };
+    refresh();
+    const timer = setInterval(refresh, REFRESH_MS);
+    document.addEventListener('visibilitychange', refresh);
+    return () => {
+      active = false;
+      clearInterval(timer);
+      document.removeEventListener('visibilitychange', refresh);
+    };
   });
 
   function toggleLine(short: string) {
@@ -85,6 +120,9 @@
       <button type="button" class:active={!chronological} onclick={() => (chronological = false)}>Per linea</button>
       <button type="button" class:active={chronological} onclick={() => (chronological = true)}>Cronologico</button>
     </div>
+  {/if}
+  {#if unavailable}
+    <p class="empty">Tempo reale non disponibile: mostro gli orari programmati.</p>
   {/if}
   {#if loading}
     <p class="empty">Caricamento…</p>
@@ -144,19 +182,36 @@
   {/if}
 </BottomSheet>
 
-{#snippet departureRow(d: TodayDeparture, withBadge: boolean)}
+{#snippet departureRow(d: LiveDeparture, withBadge: boolean)}
   <div class="dep">
     {#if withBadge}
       <LineBadge route={d.route} label={d.route?.short ?? '?'} small />
     {/if}
     <span class="dep-time">{d.time}</span>
-    <span class="dep-when">{minutesUntilLabel(d.seconds, nowSeconds)}</span>
+    <span class="dep-when">{d.cancelled ? 'soppressa' : minutesUntilLabel(d.seconds, nowSeconds)}</span>
     <span class="dep-head">{d.headsign ? `→ ${d.headsign}` : ''}</span>
-    <span class="dep-src" role="img" aria-label="Orario da programma"><Icon name="schedule" size={14} /></span>
+    {#if d.live}
+      <span class="dep-src live">
+        <Icon name="live" size={14} />
+        {delayLabel(d.live.delayMinutes)}
+      </span>
+    {:else}
+      <span class="dep-src" role="img" aria-label="Orario da programma"><Icon name="schedule" size={14} /></span>
+    {/if}
   </div>
 {/snippet}
 
 <style>
+  .dep-src.live {
+    line-height: 1;
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+    color: #2e7d32;
+    font-size: 0.75rem;
+    font-weight: 700;
+    white-space: nowrap;
+  }
   .metro {
     display: inline-block;
     padding: 0 8px;

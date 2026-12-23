@@ -19,5 +19,5 @@
     "erasableSyntaxOnly": true,
     "noFallthroughCasesInSwitch": true
   },
-  "include": ["vite.config.ts"]
+  "include": ["vite.config.ts", "worker/index.ts", "worker/vehicles.ts", "worker/delays.ts", "worker/feed.ts", "worker/protobuf.ts"]
 }

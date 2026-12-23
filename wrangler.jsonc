@@ -1,8 +1,9 @@
-// Pubblicazione su Cloudflare Workers: solo file statici.
-// La build e il deploy li esegue GitHub Actions (.github/workflows/pipeline.yml).
+// Pubblicazione su Cloudflare Workers: file statici più l'intermediario per il tempo reale.
+// La build si fa dal PC, poi `npx wrangler deploy`.
 {
   "name": "torino-transit",
   "compatibility_date": "2026-12-22",
+  "main": "./web/worker/index.ts",
   "assets": {
     "directory": "./web/dist"
   }

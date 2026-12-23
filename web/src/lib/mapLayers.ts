@@ -1,7 +1,9 @@
 // Disegno di linee e fermate sulla mappa.
 import { Marker, type GeoJSONSource, type Map as MapLibreMap } from 'maplibre-gl';
-import type { Dataset, Stop } from './gtfs';
-import { cleanStopName, lineColor, METRO_RED, type Variant } from './lines';
+import { PATHS } from '../components/Icon.svelte';
+import type { Dataset, Route, Stop } from './gtfs';
+import type { Vehicle } from './vehicles';
+import { badgeColors, cleanStopName, lineColor, METRO_RED, type Variant } from './lines';
 
 // Sotto questo zoom etichette delle linee e fermate restano nascoste, come nell'app Flutter.
 export const LABEL_ZOOM = 15;
@@ -89,4 +91,45 @@ export function createStopMarkers(map: MapLibreMap, stops: Stop[], options: Stop
     markers.push(new Marker({ element: el }).setLngLat([stop.lon, stop.lat]).addTo(map));
   }
   return markers;
+}
+
+export interface VehicleOnMap {
+  vehicle: Vehicle;
+  route: Route | undefined;
+  heading: number | null;
+}
+
+// Badge dei mezzi, come nell'app Flutter: cerchio con icona e linea, punta nella direzione di marcia.
+export function createVehicleMarkers(map: MapLibreMap, items: VehicleOnMap[]): Marker[] {
+  return items.map(({ vehicle, route, heading }) => {
+    const el = document.createElement('div');
+    el.className = 'vehicle';
+    el.title = `Mezzo ${vehicle.id} · linea ${route?.short ?? vehicle.route}`;
+    const colors = badgeColors(route);
+    const circle = document.createElement('div');
+    circle.className = 'vehicle-circle';
+    circle.style.background = colors.fill;
+    if (colors.border) circle.style.borderColor = colors.border;
+    circle.innerHTML = `<svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><path fill="currentColor" d="${route?.type === 0 ? PATHS.tram : PATHS.bus}"/></svg>`;
+    const label = document.createElement('span');
+    label.textContent = route?.short ?? vehicle.route;
+    circle.append(label);
+    el.append(circle);
+    const marker = new Marker({ element: el }).setLngLat([vehicle.lon, vehicle.lat]);
+    if (heading !== null) {
+      // La punta ruota con la mappa; il cerchio resta dritto.
+      const wedge = document.createElement('div');
+      wedge.className = 'vehicle-wedge';
+      const turn = () => (wedge.style.transform = `rotate(${heading - map.getBearing()}deg)`);
+      turn();
+      map.on('rotate', turn);
+      el.append(wedge);
+      const remove = marker.remove.bind(marker);
+      marker.remove = () => {
+        map.off('rotate', turn);
+        return remove();
+      };
+    }
+    return marker.addTo(map);
+  });
 }

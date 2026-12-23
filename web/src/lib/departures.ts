@@ -35,7 +35,7 @@ export function lineSummary(
   rows: TodayDeparture[],
   nowSeconds: number,
 ): { headsign: string; phrase: string } {
-  const future = rows.filter((d) => !isPast(d.seconds, nowSeconds));
+  const future = rows.filter((d: TodayDeparture & { cancelled?: boolean }) => !d.cancelled && !isPast(d.seconds, nowSeconds));
   const minutesAt = (i: number) =>
     future[i] ? Math.trunc((future[i].seconds - nowSeconds) / 60) : null;
   return {
