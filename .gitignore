@@ -17,3 +17,6 @@ gtt_gtfs/
 
 # Output della pipeline (generati, non versionati)
 pipeline/out/
+
+# Stato locale di wrangler (pubblicazione su Cloudflare)
+.wrangler/

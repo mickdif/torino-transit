@@ -13,10 +13,17 @@ Interfaccia di riferimento: [interfaccia.md](interfaccia.md).
 
 ## 1b. Roadmap
 
-- **v1:** mappa, linee, orari programmati. Solo dati statici, nessun proxy.
-- **v2:** tabelloni delle stazioni dei treni. Fonte da definire (vedi decisioni aperte).
-- **v3:** real-time: arrivi per fermata (Mato) e ritardi (trip update). Introduce il Worker proxy.
-- **v4:** posizione dei mezzi in tempo reale sulla mappa (feed `vehicle_position`).
+Aggiornata il 23/12/2026. Sito pubblicato dal PC su https://torino-transit.mldf.workers.dev.
+
+- **v1 (online):** mappa, linee, orari programmati, "Linee vicino a te", tabellone metro. Solo dati statici.
+  Da completare: fermate delle linee selezionate, nomi stazione sui badge metro, data degli orari in pagina.
+- **Tempo reale (prossimo):** prima la posizione dei mezzi sulla mappa (`vehicle_position`), poi arrivi e ritardi
+  nelle fermate (`trip_update`, da verificare di giorno). Introduce il Worker proxy.
+- **Preferiti (desiderata):** fermate e linee salvate sul dispositivo, senza account.
+- **Stazioni ferroviarie (accantonate):** tabelloni partenze e arrivi; lavoro sul branch `web/treni`.
+- **Più avanti:** installazione sulla schermata Home, aggiornamento automatico degli orari (serve un server in
+  Italia: GTT non risponde a gran parte degli indirizzi esteri).
+
 
 ## 2. Fonti dati
 

@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import { Map as MapLibreMap, type Marker } from 'maplibre-gl';
+  import { Map as MapLibreMap, setWorkerUrl, type Marker } from 'maplibre-gl';
+  import mapWorkerUrl from 'maplibre-gl/dist/maplibre-gl-worker.mjs?worker&url';
   import 'maplibre-gl/dist/maplibre-gl.css';
   import Icon from './components/Icon.svelte';
   import LineFilters from './components/LineFilters.svelte';
@@ -25,6 +26,9 @@
   import { findNearby, NEARBY_RADIUS, type NearbyEntry } from './lib/nearby';
   import { indexByRoute, pickerLines, selectedLines, toDateFilter, variantsOnDate } from './lib/selection';
   import { addLineLayers, createStopMarkers, drawLines, LABEL_ZOOM } from './lib/mapLayers';
+
+  // Senza questo la build di produzione non include il worker della mappa.
+  setWorkerUrl(mapWorkerUrl);
 
   const STYLE_URL = 'https://tiles.openfreemap.org/styles/liberty';
   const TORINO: [number, number] = [7.6869, 45.0703];
