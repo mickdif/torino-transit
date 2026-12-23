@@ -27,7 +27,7 @@
   } from './lib/lines';
   import { findNearby, NEARBY_RADIUS, type NearbyEntry } from './lib/nearby';
   import { indexByRoute, pickerLines, selectedLines, toDateFilter, variantsOnDate } from './lib/selection';
-  import { addLineLayers, createStopMarkers, createVehicleMarkers, drawLines, LABEL_ZOOM } from './lib/mapLayers';
+  import { addLineLayers, createStopMarkers, createVehicleMarkers, drawLines, LABEL_ZOOM, LINE_STOP_ZOOM, STOP_ZOOM } from './lib/mapLayers';
   import { metroLabels, stopsOfVariants } from './lib/stopLines';
   import { formatYmd } from './lib/time';
   import { heading, liveLines, loadVehicles, MAX_LIVE_LINES, REFRESH_MS, type Vehicle } from './lib/vehicles';
@@ -137,14 +137,14 @@
     variantGroup = null;
   }
 
-  // Ricostruisce i badge: le fermate delle linee selezionate sempre, come in Flutter;
-  // tutte quelle in vista solo se attive e oltre la soglia di zoom.
+  // Ricostruisce i badge: le fermate delle linee selezionate da LINE_STOP_ZOOM;
+  // tutte quelle in vista solo se attive e da STOP_ZOOM.
   function refreshStopMarkers() {
     for (const marker of stopMarkers) marker.remove();
     stopMarkers = [];
     if (!map || !data) return;
-    const ofLines = stopsOfVariants(data.stops, data.stopVariants, selected);
-    const inView = showStops && map.getZoom() >= LABEL_ZOOM ? data.stops : [];
+    const ofLines = map.getZoom() >= LINE_STOP_ZOOM ? stopsOfVariants(data.stops, data.stopVariants, selected) : [];
+    const inView = showStops && map.getZoom() >= STOP_ZOOM ? data.stops : [];
     stopMarkers = createStopMarkers(map, [...new Set([...ofLines, ...inView])], {
       metroLabels: metro,
       showNames: showStopNames,
@@ -254,7 +254,7 @@
 
   function toggleStops() {
     showStops = !showStops;
-    if (showStops && map && map.getZoom() < LABEL_ZOOM) {
+    if (showStops && map && map.getZoom() < STOP_ZOOM) {
       showNotice("Effettua uno zoom più ravvicinato per mostrare le fermate nell'area");
     }
     refreshStopMarkers();
@@ -352,7 +352,7 @@
       ontogglezoom={() => (showZoomButtons = !showZoomButtons)}
     />
 
-    {#if (showStops || selected.size > 0) && zoom >= LABEL_ZOOM}
+    {#if (showStops && zoom >= STOP_ZOOM) || (selected.size > 0 && zoom >= LINE_STOP_ZOOM)}
       <button
         type="button"
         class="fab names"

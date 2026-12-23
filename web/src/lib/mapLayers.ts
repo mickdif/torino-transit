@@ -5,9 +5,13 @@ import type { Dataset, Route, Stop } from './gtfs';
 import type { Vehicle } from './vehicles';
 import { badgeColors, cleanStopName, lineColor, METRO_RED, type Variant } from './lines';
 
-// Sotto questo zoom etichette delle linee e fermate restano nascoste, come nell'app Flutter.
+// Sotto questo zoom le etichette delle linee restano nascoste, come nell'app Flutter.
 export const LABEL_ZOOM = 15;
-const MAX_STOP_MARKERS = 400;
+// Zoom minimo per i badge: di tutte le fermate in vista, e di quelle delle linee selezionate.
+export const STOP_ZOOM = 14;
+export const LINE_STOP_ZOOM = 12;
+// A zoom 14 su uno schermo grande le fermate in vista sono parecchie centinaia.
+const MAX_STOP_MARKERS = 1500;
 const STOP_PIN_COLOR = '#448AFF';
 const STOP_FAVORITE_COLOR = '#FFC107'; // oro, con testo scuro per leggerlo
 
