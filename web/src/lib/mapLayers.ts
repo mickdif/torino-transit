@@ -1,13 +1,13 @@
 // Disegno di linee e fermate sulla mappa.
 import { Marker, type GeoJSONSource, type Map as MapLibreMap } from 'maplibre-gl';
 import type { Dataset, Stop } from './gtfs';
-import { cleanStopName, lineColor, type Variant } from './lines';
+import { cleanStopName, lineColor, METRO_RED, type Variant } from './lines';
 
 // Sotto questo zoom etichette delle linee e fermate restano nascoste, come nell'app Flutter.
 export const LABEL_ZOOM = 15;
 const MAX_STOP_MARKERS = 400;
 const STOP_PIN_COLOR = '#448AFF';
-const STOP_HIGHLIGHT_COLOR = '#F44336';
+const STOP_FAVORITE_COLOR = '#FFC107'; // oro, con testo scuro per leggerlo
 
 export function addLineLayers(map: MapLibreMap) {
   map.addSource('lines', { type: 'geojson', data: { type: 'FeatureCollection', features: [] } });
@@ -63,7 +63,9 @@ export function drawLines(map: MapLibreMap, data: Dataset, variants: Variant[]) 
 
 export interface StopMarkerOptions {
   showNames: boolean;
-  highlightedId: string | null;
+  favoriteIds: ReadonlySet<string>;
+  // Le stazioni metro mostrano sempre il nome, su sfondo rosso.
+  metroLabels: ReadonlyMap<string, string>;
   onSelect: (stop: Stop) => void;
 }
 
@@ -77,8 +79,11 @@ export function createStopMarkers(map: MapLibreMap, stops: Stop[], options: Stop
     const el = document.createElement('button');
     el.type = 'button';
     el.className = 'stop-badge';
-    el.style.background = stop.id === options.highlightedId ? STOP_HIGHLIGHT_COLOR : STOP_PIN_COLOR;
-    el.textContent = options.showNames ? cleanStopName(stop.name) : stop.code;
+    const metro = options.metroLabels.get(stop.id);
+    const favorite = options.favoriteIds.has(stop.id);
+    el.style.background = favorite ? STOP_FAVORITE_COLOR : metro ? METRO_RED : STOP_PIN_COLOR;
+    if (favorite) el.style.color = '#1a1c1e';
+    el.textContent = metro ?? (options.showNames ? cleanStopName(stop.name) : stop.code);
     el.title = cleanStopName(stop.name);
     el.addEventListener('click', () => options.onSelect(stop));
     markers.push(new Marker({ element: el }).setLngLat([stop.lon, stop.lat]).addTo(map));

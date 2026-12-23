@@ -5,6 +5,7 @@
   import { departuresToday, type Dataset, type Departure, type Stop, type TodayDeparture } from '../lib/gtfs';
   import { cleanStopName, compareShortName, lineColor } from '../lib/lines';
   import BottomSheet from './BottomSheet.svelte';
+  import FavoriteButton from './FavoriteButton.svelte';
   import LineBadge from './LineBadge.svelte';
   import { isMetroOnly, metroLines, stationName } from '../lib/metro';
   import Icon from './Icon.svelte';
@@ -14,11 +15,15 @@
   let {
     stop,
     data,
+    favorite,
+    onfavorite,
     onviewline,
     onclose,
   }: {
     stop: Stop;
     data: Dataset;
+    favorite: boolean;
+    onfavorite: () => void;
     onviewline: (shortName: string) => void;
     onclose: () => void;
   } = $props();
@@ -69,6 +74,10 @@
     {:else}
       {surfaceTitle}
     {/if}
+  {/snippet}
+
+  {#snippet actions()}
+    <FavoriteButton active={favorite} ontoggle={onfavorite} />
   {/snippet}
 
   {#if !metroDepartures}

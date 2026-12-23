@@ -77,6 +77,10 @@ class BuildTests(unittest.TestCase):
             departures = json.loads((out_dir / 'stops' / '1.json').read_text(encoding='utf-8'))['departures']
             self.assertEqual(departures, [[7 * 3600 + 900, 'T1'], [8 * 3600 + 30 * 60, 'T2']])
             self.assertEqual(manifest['counts']['departures'], 3)
+            index = json.loads((out_dir / 'stop_variants.json').read_text(encoding='utf-8'))
+            self.assertEqual(set(index['stops']), {'1', '2'})
+            route, service, shape = index['variants'][index['stops']['2'][0]].split('|')
+            self.assertTrue(route and service and shape)
             trips = json.loads((out_dir / 'trips.json').read_text(encoding='utf-8'))
             self.assertEqual(trips['T1'][4:], [7 * 3600 + 900, 7 * 3600 + 1200])
 

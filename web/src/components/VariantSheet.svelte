@@ -1,18 +1,23 @@
 <script lang="ts">
   import { selectionState, type LineGroup, type VariantEntry } from '../lib/lines';
   import BottomSheet from './BottomSheet.svelte';
+  import FavoriteButton from './FavoriteButton.svelte';
   import Icon from './Icon.svelte';
 
   let {
     group,
     entries,
     selected,
+    favorite,
+    onfavorite,
     onset,
     onclose,
   }: {
     group: LineGroup;
     entries: VariantEntry[];
     selected: ReadonlySet<string>;
+    favorite: boolean;
+    onfavorite: () => void;
     onset: (keys: string[], select: boolean) => void;
     onclose: () => void;
   } = $props();
@@ -21,6 +26,10 @@
 </script>
 
 <BottomSheet label={title} {onclose}>
+  {#snippet actions()}
+    <FavoriteButton active={favorite} ontoggle={onfavorite} />
+  {/snippet}
+
   {#each entries as entry (entry.id)}
     <label>
       <span class="text">

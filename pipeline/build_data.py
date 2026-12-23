@@ -8,6 +8,7 @@ Uso:
 
 Output in pipeline/out (o --out-dir):
   stops.json, routes.json, shapes.json, trips.json, calendar.json, manifest.json
+  stop_variants.json    linee (linea|servizio|tracciato) che passano da ogni fermata
   trips.json: {trip_id: [route_id, service_id, headsign, shape_id, prima_partenza, ultima_partenza]}
   stops/<stop_id>.json  partenze della fermata: [[secondi_da_mezzanotte, trip_id], ...]
 """
@@ -214,6 +215,19 @@ def trip_time_spans(by_stop: dict[str, list]) -> dict[str, tuple[int, int]]:
     return spans
 
 
+def stop_variants(trips: dict[str, dict], by_stop: dict[str, list]) -> dict:
+    """Per ogni fermata, gli indici delle combinazioni linea|servizio|tracciato che vi passano."""
+    index: dict[str, int] = {}
+    stops: dict[str, list[int]] = {}
+    for stop_id, departures in sorted(by_stop.items()):
+        keys = set()
+        for _, trip_id in departures:
+            trip = trips[trip_id]
+            keys.add(f"{trip['route']}|{trip['service']}|{trip['shape'] or 'null'}")
+        stops[stop_id] = [index.setdefault(key, len(index)) for key in sorted(keys)]
+    return {'variants': list(index), 'stops': stops}
+
+
 def validate(stops, routes, trips, by_stop, stats: Stats, thresholds: Thresholds) -> None:
     errors: list[str] = []
     if len(stops) < thresholds.min_stops:
@@ -262,6 +276,7 @@ def write_outputs(out_dir: Path, stops, routes, trips, shapes, cal: Calendar, by
         for trip_id, trip in trips.items()
     })
     write_json(out_dir / 'shapes.json', shapes)
+    write_json(out_dir / 'stop_variants.json', stop_variants(trips, by_stop))
 
     services = {trip['service'] for trip in trips.values()}
     write_json(out_dir / 'calendar.json', {

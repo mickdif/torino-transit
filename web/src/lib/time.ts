@@ -49,3 +49,9 @@ export function formatSeconds(seconds: number): string {
   const mm = String(total % 60).padStart(2, '0');
   return `${hh}:${mm}`;
 }
+
+// "20261222" -> "22/12/2026"; null se non è una data.
+export function formatYmd(value: string): string | null {
+  const m = /^(\d{4})(\d{2})(\d{2})/.exec(value);
+  return m ? `${m[3]}/${m[2]}/${m[1]}` : null;
+}

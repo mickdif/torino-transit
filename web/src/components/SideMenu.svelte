@@ -6,7 +6,9 @@
     expanded,
     showStops,
     showZoomButtons,
+    dataDate,
     onlines,
+    onfavorites,
     ontogglestops,
     onnearby,
     ontogglezoom,
@@ -14,7 +16,9 @@
     expanded: boolean;
     showStops: boolean;
     showZoomButtons: boolean;
+    dataDate: string | null; // data degli orari pubblicati da GTT
     onlines: () => void;
+    onfavorites: () => void;
     ontogglestops: () => void;
     onnearby: () => void;
     ontogglezoom: () => void;
@@ -41,9 +45,13 @@
   {@render button('bus', 'Linee', onlines, undefined)}
   {@render button('place', 'Fermate in vista', ontogglestops, showStops)}
   {@render button('nearMe', 'Linee vicino a te', onnearby, undefined)}
+  {@render button('star', 'Preferiti', onfavorites, undefined)}
   {#if expanded}
     <p>Impostazioni</p>
     {@render button('zoomIn', 'Pulsanti zoom', ontogglezoom, showZoomButtons)}
+    {#if dataDate}
+      <p class="date">Orari GTT del {dataDate}</p>
+    {/if}
   {/if}
 </nav>
 
@@ -63,5 +71,11 @@
     font-size: 0.7rem;
     font-weight: 700;
     color: var(--on-surface-variant);
+  }
+  .date {
+    padding: 4px 8px;
+    border-radius: 8px;
+    background: var(--surface);
+    font-weight: 500;
   }
 </style>

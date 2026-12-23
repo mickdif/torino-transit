@@ -39,6 +39,12 @@ export interface Manifest {
   counts: Record<string, number>;
 }
 
+// Varianti che passano da ogni fermata, come indici in `variants`.
+export interface StopVariants {
+  variants: string[];
+  stops: Record<string, number[]>;
+}
+
 export interface Dataset {
   stops: Stop[];
   routes: Record<string, Route>;
@@ -46,6 +52,7 @@ export interface Dataset {
   calendar: Record<string, Calendar>;
   shapes: Record<string, [number, number][]>;
   manifest: Manifest;
+  stopVariants: StopVariants;
 }
 
 export interface TodayDeparture {

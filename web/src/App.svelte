@@ -3,6 +3,7 @@
   import { Map as MapLibreMap, setWorkerUrl, type Marker } from 'maplibre-gl';
   import mapWorkerUrl from 'maplibre-gl/dist/maplibre-gl-worker.mjs?worker&url';
   import 'maplibre-gl/dist/maplibre-gl.css';
+  import FavoritesSheet from './components/FavoritesSheet.svelte';
   import Icon from './components/Icon.svelte';
   import LineFilters from './components/LineFilters.svelte';
   import LinePicker from './components/LinePicker.svelte';
@@ -12,6 +13,7 @@
   import TopBar from './components/TopBar.svelte';
   import VariantSheet from './components/VariantSheet.svelte';
   import { loadDataset, loadStopDepartures } from './lib/data';
+  import { loadFavorites, saveFavorites, toggleFavorite, type Favorites } from './lib/favorites';
   import { defaultFilters, filtersChanged, type FilterState } from './lib/filters';
   import { currentPosition } from './lib/geolocation';
   import type { Dataset, Stop } from './lib/gtfs';
@@ -26,6 +28,8 @@
   import { findNearby, NEARBY_RADIUS, type NearbyEntry } from './lib/nearby';
   import { indexByRoute, pickerLines, selectedLines, toDateFilter, variantsOnDate } from './lib/selection';
   import { addLineLayers, createStopMarkers, drawLines, LABEL_ZOOM } from './lib/mapLayers';
+  import { metroLabels, stopsOfVariants } from './lib/stopLines';
+  import { formatYmd } from './lib/time';
 
   // Senza questo la build di produzione non include il worker della mappa.
   setWorkerUrl(mapWorkerUrl);
@@ -50,7 +54,6 @@
   let showZoomButtons = $state(true);
   let showStops = $state(false);
   let showStopNames = $state(false);
-  let highlightedStopId: string | null = null;
   let selectedStop = $state.raw<Stop | null>(null);
 
   // Sempre riassegnato, mai modificato sul posto.
@@ -62,6 +65,8 @@
   let variantGroup = $state.raw<LineGroup | null>(null);
   let nearby = $state.raw<NearbyEntry[] | null>(null);
   let locating = false;
+  let favorites = $state.raw<Favorites>(loadFavorites());
+  let showFavorites = $state(false);
 
   const variants = $derived(data ? buildVariants(data.trips) : []);
   const groups = $derived(data ? groupLines(data.routes) : []);
@@ -73,6 +78,8 @@
 
   const lines = $derived(data ? pickerLines(groups, byRoute, data, filters, clock) : []);
   const chips = $derived(data ? selectedLines(groups, byRoute, data.routes, selected) : []);
+  const metro = $derived(data ? metroLabels(data) : new Map<string, string>());
+  const dataDate = $derived(data ? formatYmd(data.manifest.feed_version) : null);
 
   const entries = $derived(
     data && variantGroup
@@ -83,6 +90,7 @@
   function setSelection(next: ReadonlySet<string>) {
     selected = next;
     if (map && data) drawLines(map, data, variants.filter((v) => next.has(v.key)));
+    refreshStopMarkers();
   }
 
   function setVariants(keys: string[], select: boolean) {
@@ -126,14 +134,18 @@
     variantGroup = null;
   }
 
-  // Ricostruisce i badge: solo con le fermate attive e oltre la soglia di zoom.
+  // Ricostruisce i badge: le fermate delle linee selezionate sempre, come in Flutter;
+  // tutte quelle in vista solo se attive e oltre la soglia di zoom.
   function refreshStopMarkers() {
     for (const marker of stopMarkers) marker.remove();
     stopMarkers = [];
-    if (!map || !data || !showStops || map.getZoom() < LABEL_ZOOM) return;
-    stopMarkers = createStopMarkers(map, data.stops, {
+    if (!map || !data) return;
+    const ofLines = stopsOfVariants(data.stops, data.stopVariants, selected);
+    const inView = showStops && map.getZoom() >= LABEL_ZOOM ? data.stops : [];
+    stopMarkers = createStopMarkers(map, [...new Set([...ofLines, ...inView])], {
+      metroLabels: metro,
       showNames: showStopNames,
-      highlightedId: highlightedStopId,
+      favoriteIds: new Set(favorites.stops),
       onSelect: selectStop,
     });
   }
@@ -179,7 +191,6 @@
   }
 
   function selectStop(stop: Stop) {
-    highlightedStopId = stop.id;
     showStops = true;
     selectedStop = stop;
     map?.flyTo({ center: [stop.lon, stop.lat], zoom: Math.max(map.getZoom(), LABEL_ZOOM + 1) });
@@ -190,6 +201,12 @@
     const group = groups.find((g) => g.shortName === shortName);
     if (group) showLine(group);
     selectedStop = null;
+  }
+
+  function toggle(kind: keyof Favorites, id: string) {
+    favorites = toggleFavorite(favorites, kind, id);
+    if (!saveFavorites(favorites)) showNotice('Il browser non permette di salvare i preferiti');
+    if (kind === 'stops') refreshStopMarkers();
   }
 
   function zoomBy(delta: number) {
@@ -252,13 +269,15 @@
       expanded={menuExpanded}
       {showStops}
       {showZoomButtons}
+      {dataDate}
       onlines={openPicker}
+      onfavorites={() => (showFavorites = true)}
       ontogglestops={toggleStops}
       onnearby={showNearby}
       ontogglezoom={() => (showZoomButtons = !showZoomButtons)}
     />
 
-    {#if showStops && zoom >= LABEL_ZOOM}
+    {#if (showStops || selected.size > 0) && zoom >= LABEL_ZOOM}
       <button
         type="button"
         class="fab names"
@@ -306,7 +325,34 @@
   {/if}
 
   {#if variantGroup}
-    <VariantSheet group={variantGroup} {entries} {selected} onset={setVariants} onclose={() => (variantGroup = null)} />
+    {@const name = variantGroup.shortName}
+    <VariantSheet
+      group={variantGroup}
+      {entries}
+      {selected}
+      favorite={favorites.lines.includes(name)}
+      onfavorite={() => toggle('lines', name)}
+      onset={setVariants}
+      onclose={() => (variantGroup = null)}
+    />
+  {/if}
+
+  {#if showFavorites && data}
+    <FavoritesSheet
+      {favorites}
+      {data}
+      {groups}
+      onstop={(stop) => {
+        showFavorites = false;
+        selectStop(stop);
+      }}
+      online={(group) => {
+        showFavorites = false;
+        showLine(group);
+      }}
+      ontoggle={toggle}
+      onclose={() => (showFavorites = false)}
+    />
   {/if}
 
   {#if nearby && data}
@@ -327,7 +373,15 @@
 
   {#if selectedStop && data}
     {#key selectedStop.id}
-      <StopSheet stop={selectedStop} {data} onviewline={viewLineFromStop} onclose={() => (selectedStop = null)} />
+      {@const id = selectedStop.id}
+      <StopSheet
+        stop={selectedStop}
+        {data}
+        favorite={favorites.stops.includes(id)}
+        onfavorite={() => toggle('stops', id)}
+        onviewline={viewLineFromStop}
+        onclose={() => (selectedStop = null)}
+      />
     {/key}
   {/if}
 </div>
